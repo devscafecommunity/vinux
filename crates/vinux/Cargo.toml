@@ -1,0 +1,23 @@
+[package]
+name = "vinux"
+description = "Get old and new VR headsets running on Linux"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "vinux"
+path = "src/main.rs"
+
+[dependencies]
+vinux-core.workspace = true
+vinux-gui.workspace = true
+clap.workspace = true
+
+[dev-dependencies]
+vinux-core = { workspace = true, features = ["fixture"] }
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

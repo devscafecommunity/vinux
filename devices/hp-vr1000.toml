@@ -1,0 +1,117 @@
+# HP Windows Mixed Reality Headset (VR1000), HP's first-generation WMR headset.
+#
+# Where these facts come from:
+#   - USB ids: Monado `src/xrt/drivers/wmr/wmr_common.h` and the xr-hardware udev rules.
+#   - Requirements and known issues: the setup that got this headset working on
+#     CachyOS (KDE Wayland, NVIDIA RTX 2060 SUPER, Monado 25.1.0 + Basalt).
+
+schema = 1
+id = "hp-vr1000"
+name = "HP Windows Mixed Reality Headset (VR1000)"
+vendor = "HP"
+family = "Windows Mixed Reality"
+released = 2017
+runtime = "Monado"
+driver = "wmr"
+
+# --- USB devices the headset exposes -------------------------------------
+
+[[usb]]
+id = "03f0:0367"
+name = "Headset control"
+role = "hmd"
+identifies = true
+required = true
+
+[[usb]]
+id = "045e:0659"
+name = "HoloLens Sensors (IMU and tracking cameras)"
+role = "sensors"
+required = true
+min_speed_mbps = 5000
+
+[[usb]]
+id = "04b4:6504"
+name = "Cypress USB hub"
+role = "hub"
+
+[[usb]]
+id = "04b4:6506"
+name = "Cypress USB hub"
+role = "hub"
+
+# --- What must be true for the headset to work ---------------------------
+
+[[require]]
+id = "device-access"
+kind = "device-access"
+severity = "fail"
+title = "You can open the headset's devices"
+why = "Monado talks to the headset over hidraw and USB. Without udev rules that grant access, only root can open them."
+fix = "Install the xr-hardware udev rules (package `xr-hardware` on most distros), then unplug and replug the headset."
+
+[[require]]
+id = "usb-power"
+kind = "usb-power-on"
+severity = "warn"
+title = "USB autosuspend is off for the headset"
+why = "When the kernel autosuspends these devices the headset's USB 2 link can reset (`error -71` in the kernel log) and the headset drops out mid-session."
+fix = "Add a udev rule that sets ATTR{power/control}=\"on\" for the USB ids of this headset, reload the udev rules and replug."
+
+[[require]]
+id = "usb-autosuspend-global"
+kind = "kernel-param"
+module = "usbcore"
+param = "autosuspend"
+expect = "-1"
+severity = "info"
+title = "USB autosuspend is off system-wide"
+why = "Optional fallback. Only worth doing if the headset still drops out with the per-device rule in place."
+fix = "Boot with the kernel parameter `usbcore.autosuspend=-1`."
+
+[[require]]
+id = "monado"
+kind = "command"
+name = "monado-service"
+severity = "fail"
+title = "Monado is installed"
+why = "Monado is the OpenXR runtime that carries the WMR driver for this headset."
+fix = "Install Monado from your distro, or let Envision build it with its WMR profile."
+
+[[require]]
+id = "monado-priority"
+kind = "file-capability"
+command = "monado-service"
+capability = "cap_sys_nice"
+severity = "warn"
+title = "Monado may raise its own priority"
+why = "With CAP_SYS_NICE the compositor can ask for high GPU and thread priority, so a busy game cannot starve it. Without it, expect judder under load."
+fix = "Run `sudo setcap cap_sys_nice+eip` on the monado-service binary. It has to be repeated after every Monado update."
+
+[[require]]
+id = "basalt"
+kind = "library"
+soname = "libbasalt.so"
+severity = "warn"
+title = "Basalt is installed for positional tracking"
+why = "Monado tracks this headset's position with Basalt, using the headset's own cameras. Without it the headset only tracks rotation (3DoF)."
+fix = "Install Basalt for Monado (AUR: `basalt-monado-git`) or let Envision build it. Monado loads it at start; set VIT_SYSTEM_LIBRARY_PATH if it lives outside the library path."
+
+# --- Things that go wrong even when every check passes -------------------
+
+[[known_issue]]
+title = "Monado refuses to start when a motion controller fails to initialise"
+detail = "The original WMR controllers pair with the PC's own Bluetooth adapter. On a CSR8510-class dongle their firmware replies arrive after Monado's 250 ms timeout; controller setup fails and Monado then aborts the whole headset session."
+workaround = "Switch the controllers off to start headset-only, or build Monado with a longer timeout and non-fatal controller setup."
+seen_on = "Monado 25.1.0 (main), CSR8510 Bluetooth dongle"
+
+[[known_issue]]
+title = "Controllers are rotation-only"
+detail = "Monado's WMR driver tracks these controllers with their IMU alone. Their position is a fixed guess, so it does not follow your hands."
+seen_on = "Monado 25.1.0 (main)"
+
+[[known_issue]]
+title = "The world yaws or orbits with SLAM enabled"
+detail = "Before Basalt has a visual lock it reports poses from IMU integration alone, so the scene can rotate around you from the first frame."
+workaround = "Run rotation-only by starting Monado with WMR_SLAM=0."
+seen_on = "Monado 25.1.0 (main) with Basalt, CachyOS"
