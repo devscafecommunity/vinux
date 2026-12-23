@@ -117,6 +117,23 @@ pub fn divider(_: &Theme) -> container::Style {
 
 // ---- buttons -------------------------------------------------------------
 
+/// The button for what the screen is there to do.
+pub fn primary(_: &Theme, status: button::Status) -> button::Style {
+    let (background, text_color) = match status {
+        button::Status::Active => (ACCENT, BG0),
+        button::Status::Hovered => (color!(0x9bb3ff), BG0),
+        button::Status::Pressed => (color!(0x6a88e6), BG0),
+        button::Status::Disabled => (BG2, TEXT_FAINT),
+    };
+    button::Style {
+        background: Some(Background::Color(background)),
+        text_color,
+        border: Border { color: Color::TRANSPARENT, width: 1.0, radius: 8.0.into() },
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
 pub fn tool(_: &Theme, status: button::Status) -> button::Style {
     let (background, text_color, border) = match status {
         button::Status::Active => (BG1, TEXT, BORDER),
