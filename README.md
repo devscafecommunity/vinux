@@ -9,16 +9,21 @@ that says how to recognise it and what the machine needs, and tools that read th
 vinux does not replace [Monado](https://monado.dev), [Envision](https://gitlab.com/gabmus/envision) or
 WiVRn. It sits on top of them and knows what each headset needs from them.
 
-![The vinux doctor showing an HP WMR headset on a machine that is not set up yet](docs/img/doctor.png)
+![The vinux app showing an HP WMR headset on a machine that is not set up yet](docs/img/doctor.png)
 
 *The app running against the built-in demo machine (see [Try it without a headset](#try-it-without-a-headset)).*
 
 ## Status
 
-Early. Today vinux has one tool, the **doctor**: it detects the headset that is plugged in, checks everything
-its recipe asks for and tells you what to fix. It is read-only and changes nothing on the machine.
+Early. Today vinux has two tools:
 
-Applying the fixes for you, launching sessions and calibration come next. See the [roadmap](docs/roadmap.md).
+- The **doctor** detects the headset that is plugged in, checks everything its recipe asks for and tells you
+  what is wrong. It is read-only.
+- **Fix** makes the changes the doctor asks for that vinux can make itself: udev rules, a file capability
+  for the runtime, a kernel parameter. It shows every change before making it, and `vinux revert` puts
+  everything back.
+
+Launching sessions and calibration come next. See the [roadmap](docs/roadmap.md).
 
 | Headset | Runtime | Recipe |
 | --- | --- | --- |
@@ -38,30 +43,59 @@ cargo build --release
 ## Use
 
 ```sh
-vinux                 # open the app; it rescans every few seconds
-vinux doctor          # the same report in the terminal
-vinux doctor --json   # for scripts
+vinux                    # open the app; it rescans every few seconds
+vinux doctor             # the same report in the terminal
+vinux doctor --json      # for scripts
+vinux fix                # show what vinux would change, then ask before changing it
+vinux fix --dry-run      # only show it
+vinux fix --optional     # include the changes that are only suggestions
+vinux revert             # undo everything vinux changed
 ```
 
-`vinux doctor` exits with:
+`vinux doctor` and `vinux fix` exit with:
 
 | Code | Meaning |
 | --- | --- |
 | 0 | The headset should work. There may be warnings. |
-| 1 | Something the headset requires is missing. |
+| 1 | Something the headset requires is missing, or a change could not be made. |
+| 2 | vinux was used in a way it refuses, such as `vinux fix` as root. |
 | 3 | No headset vinux knows is plugged in. |
+
+### What fix changes
+
+![The review screen listing each change and the file it writes](docs/img/review.png)
+
+*The review screen. Nothing is changed before you press Apply and give your password.*
+
+| Problem | Change | Where |
+| --- | --- | --- |
+| You cannot open the headset's devices, or the kernel suspends them | udev rules for the headset's USB ids | `/etc/udev/rules.d/70-vinux-<headset>.rules` |
+| The runtime may not raise its own priority | `cap_sys_nice` on the runtime's binary | the binary's `security.capability` attribute |
+| A kernel module parameter has the wrong value | Set it now, and again at every boot | `/etc/tmpfiles.d/vinux-<module>-<parameter>.conf` |
+
+Run vinux as yourself. It asks for your administrator password (through `sudo` in a terminal, polkit in the
+app) only when it applies or undoes changes. What it changed is recorded in `/var/lib/vinux/journal.json`,
+which is what `vinux revert` and the app's **Undo changes** read.
+
+What vinux cannot do for you, such as installing Monado or moving the headset to a USB 3 port, stays on the
+report with instructions.
 
 ### Try it without a headset
 
-vinux can read a captured machine instead of the real one. This writes a demo machine with an HP VR1000
-plugged into a fresh install and points the doctor at it:
+vinux can work on a captured machine instead of the real one. This writes a demo machine with an HP VR1000
+plugged in and Monado installed but nothing set up, and points vinux at it:
 
 ```sh
-cargo run -p vinux-core --features fixture --example fixture -- /tmp/vr fresh
-env VINUX_SYSROOT=/tmp/vr HOME=/home/vr PATH=/usr/bin ./target/release/vinux doctor
+cargo run -p vinux-core --features fixture --example fixture -- /tmp/vr unconfigured
+alias demo='env VINUX_SYSROOT=/tmp/vr HOME=/home/vr PATH=/usr/bin ./target/release/vinux'
+demo doctor
+demo fix       # changes files under /tmp/vr only, so it asks for no password
+demo revert
+demo           # the app, on the same machine
 ```
 
-Use `ready` instead of `fresh` for a machine that is fully set up.
+A demo machine has no udev, so the rules get written but the devices stay closed and the report says so.
+Other machines: `fresh` (nothing installed) and `ready` (fully set up).
 
 ## Development
 

@@ -13,7 +13,7 @@ under "Skipped recipes" with the reason.
 
 ```toml
 schema = 1                    # recipe format version
-id = "hp-vr1000"              # also the file name: hp-vr1000.toml
+id = "hp-vr1000"              # lowercase letters, digits and dashes; also the file name
 name = "HP Windows Mixed Reality Headset (VR1000)"
 vendor = "HP"
 family = "Windows Mixed Reality"
@@ -59,10 +59,27 @@ fix = "Install Monado from your distro, or let Envision build it with its WMR pr
 | `warn` | It works, but badly or unreliably. |
 | `info` | It is a suggestion. |
 
-Probe kinds and their fields are listed in [Architecture](architecture.md#requirements-and-probes).
+Probe kinds and their fields are listed in [Architecture](architecture.md#requirements-and-probes), along
+with which ones `vinux fix` can satisfy by itself.
 
 Write `title` as the state you want ("Monado is installed"), `why` as what goes wrong without it, and `fix`
 as what the user should do. Text between backticks is shown as code.
+
+Always write `fix`, also for a requirement vinux can satisfy itself. It is what the user sees as the way to
+do it by hand, and what is left when vinux cannot make the change on their machine.
+
+### What `vinux fix` does with a recipe
+
+Nothing in a recipe is run or written as it stands. vinux derives its changes from the entries:
+
+- `device-access` and `usb-power-on` produce udev rules for the ids under `[[usb]]`: access for the devices
+  whose `role` the runtime opens, and no autosuspend for all of them.
+- `file-capability` grants the capability to the command, and only `cap_sys_nice`. Ask for another one and
+  the requirement becomes a step the user does by hand.
+- `kernel-param` sets the parameter now and at every boot.
+
+`vinux fix --dry-run` with the headset plugged in shows what your recipe leads to, without changing
+anything.
 
 ### `[[known_issue]]`: what goes wrong even when every check passes
 
@@ -79,4 +96,5 @@ seen_on = "Monado 25.1.0"     # optional, the setup you saw it on
 - State in a comment at the top of the recipe where the facts come from: driver source, udev rules, your
   own machine. Only list what you have checked.
 - Run `cargo test --workspace`. The tests load every recipe in `devices/`.
-- Paste the output of `vinux doctor` with the headset plugged in into the pull request.
+- Paste the output of `vinux doctor` and `vinux fix --dry-run` with the headset plugged in into the pull
+  request.

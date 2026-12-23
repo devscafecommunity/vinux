@@ -4,9 +4,9 @@ vinux is a Cargo workspace with three crates:
 
 | Crate | What it is |
 | --- | --- |
-| `vinux-core` | Recipes, host probes and the doctor. No UI, no side effects. |
-| `vinux-gui` | The desktop app (iced). Draws a report, rescans on a timer. |
-| `vinux` | The `vinux` binary: opens the app, or runs `vinux doctor` in the terminal. |
+| `vinux-core` | Recipes, host probes, the doctor and fix. No UI. |
+| `vinux-gui` | The desktop app (iced). Draws the report, rescans on a timer, reviews and applies fixes. |
+| `vinux` | The `vinux` binary: opens the app, or runs `doctor`, `fix` and `revert` in the terminal. |
 
 Recipes live in [`devices/`](../devices), one TOML file per headset, and are compiled into `vinux-core` by
 its build script. Adding a headset does not touch Rust.
@@ -33,44 +33,106 @@ devices/*.toml ──► Catalog ──┐
 
 A `[[require]]` entry says what must be true and how bad it is when it is not. Its `kind` selects a probe:
 
-| `kind` | Checks | Extra fields |
-| --- | --- | --- |
-| `device-access` | The user can open the devices the runtime talks to (usbfs and hidraw nodes). | |
-| `usb-power-on` | Every USB device of the headset is exempt from autosuspend. | |
-| `kernel-param` | `/sys/module/<module>/parameters/<param>` holds a value. | `module`, `param`, `expect` |
-| `command` | A command is installed (on `PATH` or in an Envision prefix). | `name` |
-| `file-capability` | An installed command carries a file capability. | `command`, `capability` |
-| `library` | A shared library is installed. | `soname` |
+| `kind` | Checks | Extra fields | Fix can make it true |
+| --- | --- | --- | --- |
+| `device-access` | The user can open the devices the runtime talks to (usbfs and hidraw nodes). | | yes, udev rules |
+| `usb-power-on` | Every USB device of the headset is exempt from autosuspend. | | yes, udev rules |
+| `kernel-param` | `/sys/module/<module>/parameters/<param>` holds a value. | `module`, `param`, `expect` | yes, when the parameter is writable and systemd is there |
+| `command` | A command is installed (on `PATH` or in an Envision prefix). | `name` | no |
+| `file-capability` | An installed command carries a file capability. | `command`, `capability` | yes, for `cap_sys_nice` |
+| `library` | A shared library is installed. | `soname` | no |
 
 `Probe` in `recipe.rs` is the enum behind `kind`, and `Probe::observe` in `check.rs` dispatches each variant
 to one function that returns an `Observation`: whether the requirement holds, and the evidence. The
 requirement's `severity` decides the status when it does not hold.
 
-To add a probe kind: add the variant to `Probe`, a function and a match arm in `check.rs`, tests for both
-outcomes, and a row in this table and in [Adding a device](adding-a-device.md).
+To add a probe kind: add the variant to `Probe`, a function and a match arm in `check.rs`, an arm in
+`remedy` in `fix/plan.rs` (an action, or `None` when only the user can do it), tests for both outcomes, and
+a row in this table and in [Adding a device](adding-a-device.md).
 
-Probes only observe. The planned `fix` step will add the matching "apply" and "revert" for each kind, driven
-by the same recipe entries.
+Probes only observe. Changing the machine is the job of fix.
+
+## Fix
+
+```
+Report's unmet requirements ──► fix::plan ──► Plan ──► the user reviews it
+                                                           │
+                              Request { actions } ◄────────┘
+                                     │  sudo / pkexec vinux privileged '<request>'
+                                     ▼
+                  Action ──► Effects ──► the machine, and /var/lib/vinux/journal.json
+```
+
+1. **Plan.** `fix::plan` runs the same checks as the doctor and maps each unmet requirement to at most one
+   `Action` (`remedy` in `fix/plan.rs`). Requirements that share an action share a step. What vinux cannot
+   change goes into the plan as a manual step with the recipe's instructions. A step is optional when every
+   requirement it serves has severity `info`.
+2. **Review.** The plan is shown first: `render::plan` in the terminal, the review screen in the app.
+   `Action::preview` gives the exact file an action writes.
+3. **Apply.** vinux runs as the user. To change the machine it starts itself again with administrator
+   rights (`sudo` or `doas` in a terminal, `pkexec` otherwise) as `vinux privileged '<request>'` and reads the
+   outcomes back as JSON.
+4. **Journal.** Every applied action is recorded in `/var/lib/vinux/journal.json` together with the effects
+   that undo it. `fix::revert` plays them back, latest first. An undo that fails stays in the journal.
+
+There are three actions:
+
+| Action | Effects |
+| --- | --- |
+| `UdevRules` | Write `/etc/udev/rules.d/70-vinux-<recipe>.rules`, then `udevadm control --reload`, `trigger` and `settle`. |
+| `FileCapability` | Add the capability to the file's `security.capability` attribute, keeping the ones it has. |
+| `ModuleParam` | Write `/etc/tmpfiles.d/vinux-<module>-<param>.conf` so systemd sets it at boot, and write the live value in `/sys`. |
+
+An `Effect` is one primitive change (write or remove a file, write a value, set or remove an extended
+attribute, run a command). Carrying one out returns its inverse, which is how the journal gets written
+without any action knowing how to undo itself.
+
+### What the privileged side trusts
+
+The process with administrator rights is the only one that writes, and it trusts nothing it is handed:
+
+- A request names actions (`{"action":"udev-rules","recipe":"hp-vr1000","devices":[...]}`), never file
+  contents, paths to write or commands to run. The privileged side renders the files itself.
+- `Action::validate` runs again there. It refuses recipe ids, module names and values that could escape
+  their file, relative paths, and any capability outside `GRANTABLE` (`cap_sys_nice` only). A recipe cannot
+  turn vinux into a way to hand out `cap_sys_admin`.
+- Nothing is changed unless the journal can be written first.
+- The journal is the one thing it acts on from disk, since undoing means replaying it. vinux writes it with
+  mode 644 into a directory only the administrator can write to, and refuses to apply or undo anything
+  while the file or its directory could have been written by someone else.
+- `vinux privileged` refuses to run on the real machine without administrator rights, and `vinux fix` and
+  `vinux revert` refuse to run as root: whether *you* can open the headset has to be checked as you.
+
+When an action is already in place and its requirement still fails (the udev rules are installed but the
+headset was not replugged), the plan does not offer it again. It tells the user what else to try.
 
 ## The host
 
-No probe touches `/sys`, `/dev` or the environment directly. Everything goes through `Host`, which resolves
-paths under a root directory and holds a copy of the environment. On a real machine the root is `/`.
+No probe or effect touches `/sys`, `/dev`, `/etc` or the environment directly. Everything goes through
+`Host`, which resolves paths under a root directory and holds a copy of the environment. On a real machine
+the root is `/`.
 
-Pointing the root elsewhere gives a *captured tree*: a directory that holds the files a probe would read.
-That is how the test suite runs the real doctor against machines that do not exist, and how
-`VINUX_SYSROOT` lets you try vinux without a headset. Two things differ in a captured tree:
+Pointing the root elsewhere gives a *captured tree*: a directory that holds the files vinux would read and
+write. That is how the test suite runs the real doctor and the real fix against machines that do not exist,
+and how `VINUX_SYSROOT` lets you try vinux without a headset. A few things differ in a captured tree:
 
 - Device nodes are ordinary files; their permissions stand in for access to the device.
 - `security.*` extended attributes cannot be set without root, so each is stored next to its file as
   `<file>.xattr.<name>`.
+- Commands such as `udevadm` are not run, and no password is asked for: the tree belongs to the user.
 
 `vinux_core::fixture` (behind the `fixture` feature) builds such trees.
 
 ## Testing
 
 - `vinux-core`: unit tests per module against fixture trees.
-- `vinux`: the real binary run against fixture trees, checking output and exit codes.
-- `vinux-gui`: the view rendered headless with `iced_test` and searched for the text it must show.
+- `vinux`: the real binary run against fixture trees, checking output, exit codes and the files it leaves.
+- `vinux-gui`: the view rendered headless with `iced_test` and searched for the text it must show, and the
+  app driven message by message with its tasks run to the end, so applying and undoing change a fixture
+  tree for real.
   `cargo test -p vinux-gui -- --ignored snapshots` writes PNGs of the main states to
   `$TMPDIR/vinux-snapshots` for a visual check.
+
+GUI tests draw with the software renderer (`ICED_TEST_BACKEND=tiny-skia`, set in `.cargo/config.toml`), so
+they need no GPU. With the GPU renderer every test thread opens its own Vulkan device, which is slower and
+can crash inside the Vulkan loader.
