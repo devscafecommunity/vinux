@@ -1,7 +1,9 @@
 //! vinux: get old and new VR headsets running on Linux.
 //!
-//! With no arguments it opens the desktop app. `vinux doctor` prints the same
-//! report in the terminal.
+//! With no arguments it opens the desktop app. The subcommands do the same
+//! work in the terminal.
+
+mod fix;
 
 use std::io::IsTerminal;
 use std::process::ExitCode;
@@ -29,12 +31,43 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Change what the plugged-in headset needs: udev rules, capabilities,
+    /// kernel parameters.
+    ///
+    /// Shows every change first and asks before making any. Asks for your
+    /// administrator password when it applies them. `vinux revert` undoes it
+    /// all. Exits like `vinux doctor`, judged after the changes, and with 1
+    /// when a change could not be made.
+    Fix {
+        /// Show what would change and stop.
+        #[arg(long)]
+        dry_run: bool,
+        /// Apply without asking.
+        #[arg(long, short)]
+        yes: bool,
+        /// Also apply optional suggestions.
+        #[arg(long)]
+        optional: bool,
+    },
+    /// Undo everything `vinux fix` changed on this machine.
+    Revert {
+        /// Undo without asking.
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Serves one request with administrator rights. Started by `fix` and
+    /// `revert`; not meant to be run by hand.
+    #[command(hide = true)]
+    Privileged { request: String },
 }
 
 fn main() -> ExitCode {
     match Cli::parse().command {
         None => app(),
         Some(Command::Doctor { json }) => doctor(json),
+        Some(Command::Fix { dry_run, yes, optional }) => fix::fix(fix::Options { dry_run, yes, optional }),
+        Some(Command::Revert { yes }) => fix::revert(yes),
+        Some(Command::Privileged { request }) => fix::privileged(&request),
     }
 }
 
@@ -44,11 +77,15 @@ fn app() -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// Whether to colour what goes to standard output.
+fn color(host: &Host) -> bool {
+    std::io::stdout().is_terminal() && host.env("NO_COLOR").is_none()
+}
+
 fn doctor(json: bool) -> ExitCode {
     let host = Host::live();
     let report = doctor::run(&host);
-    let color = std::io::stdout().is_terminal() && host.env("NO_COLOR").is_none();
-    let output = if json { render::json(&report) + "\n" } else { render::text(&report, color) };
+    let output = if json { render::json(&report) + "\n" } else { render::text(&report, color(&host)) };
     print!("{output}");
     exit_code(report.verdict())
 }
