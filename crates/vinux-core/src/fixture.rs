@@ -129,8 +129,10 @@ fn hp_vr1000_usb(tree: &Tree, tuned: bool) {
         .usb(&device("4-4.1", "045e:0659", "HoloLens Sensors", sensors_speed, 3, &["hidraw5"]));
 }
 
-fn nvidia_gpu(tree: &Tree) {
-    tree.file("/sys/class/drm/card1/device/vendor", "0x10de")
+/// What every machine shares: an NVIDIA GPU, systemd, default USB autosuspend.
+fn base_system(tree: &Tree) {
+    tree.file("/usr/bin/systemd-tmpfiles", "")
+        .file("/sys/class/drm/card1/device/vendor", "0x10de")
         .symlink("/sys/class/drm/card1/device/driver", "../../../bus/pci/drivers/nvidia")
         .file("/sys/class/drm/card1-HDMI-A-1/status", "connected")
         .file("/sys/module/nvidia/version", "620.85.02")
@@ -140,7 +142,7 @@ fn nvidia_gpu(tree: &Tree) {
 /// A plugged-in HP VR1000 on a machine set up the way its recipe asks.
 pub fn hp_vr1000_ready(tree: &Tree) {
     hp_vr1000_usb(tree, true);
-    nvidia_gpu(tree);
+    base_system(tree);
     tree.file("/usr/bin/monado-service", "")
         .xattr("/usr/bin/monado-service", "security.capability", &CAP_SYS_NICE_EIP)
         .file("/usr/lib/libbasalt.so.2", "")
@@ -163,5 +165,12 @@ pub fn hp_vr1000_ready(tree: &Tree) {
 /// into a USB 2 port.
 pub fn hp_vr1000_fresh(tree: &Tree) {
     hp_vr1000_usb(tree, false);
-    nvidia_gpu(tree);
+    base_system(tree);
+}
+
+/// The fresh machine once Monado is installed: everything `vinux fix` can do
+/// is still to be done.
+pub fn hp_vr1000_unconfigured(tree: &Tree) {
+    hp_vr1000_fresh(tree);
+    tree.file("/usr/bin/monado-service", "");
 }

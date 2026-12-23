@@ -1,11 +1,12 @@
-//! A read-only view of one machine.
+//! A view of one machine.
 //!
 //! Every probe reads through a [`Host`] instead of touching `/sys`, `/dev` or
-//! the environment directly. Paths are written as they appear on a real system
+//! the environment directly, and every fix writes through it. Paths are written as they appear on a real system
 //! (`/sys/bus/usb/devices`) and resolved under the host root, so tests point the
 //! same code at a temporary tree.
 
 use std::collections::BTreeMap;
+use std::io;
 use std::path::{Path, PathBuf};
 
 /// Environment variable that points the live host at a captured tree.
@@ -130,9 +131,7 @@ impl Host {
     pub fn xattr(&self, logical: impl AsRef<Path>, name: &str) -> Option<Vec<u8>> {
         let path = self.resolve(logical);
         if self.is_captured() {
-            let mut sidecar = path.into_os_string();
-            sidecar.push(format!(".xattr.{name}"));
-            return std::fs::read(sidecar).ok();
+            return std::fs::read(sidecar(path, name)).ok();
         }
         let mut buf = [0u8; 256];
         let len = rustix::fs::getxattr(path, name, &mut buf[..]).ok()?;
@@ -150,6 +149,120 @@ impl Host {
         let physical = std::fs::canonicalize(self.resolve(logical)).ok()?;
         let root = std::fs::canonicalize(&self.root).ok()?;
         Some(Path::new("/").join(physical.strip_prefix(root).ok()?))
+    }
+}
+
+/// Where a captured tree keeps an extended attribute of `path`.
+fn sidecar(path: PathBuf, name: &str) -> PathBuf {
+    let mut sidecar = path.into_os_string();
+    sidecar.push(format!(".xattr.{name}"));
+    sidecar.into()
+}
+
+/// A missing file is what a removal wants, not a failure.
+fn ignore_missing(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+/// The write half. The doctor never calls these; only `fix` does, and on the
+/// live machine only from the process that was given administrator rights.
+impl Host {
+    /// File contents exactly as stored; `None` if unreadable.
+    pub fn read_raw(&self, logical: impl AsRef<Path>) -> Option<String> {
+        std::fs::read_to_string(self.resolve(logical)).ok()
+    }
+
+    /// Whether the file's owner may write to it, going by its permission bits.
+    pub fn is_owner_writable(&self, logical: impl AsRef<Path>) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(self.resolve(logical)).is_ok_and(|meta| meta.permissions().mode() & 0o200 != 0)
+    }
+
+    /// Whether the file and the directory holding it belong to the user this
+    /// process runs as, and nobody else may write to either.
+    pub fn is_private(&self, logical: impl AsRef<Path>) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let me = rustix::process::geteuid().as_raw();
+        let mine_alone = |path: &Path| {
+            std::fs::metadata(path).is_ok_and(|meta| meta.uid() == me && meta.mode() & 0o022 == 0)
+        };
+        let path = self.resolve(logical);
+        mine_alone(&path) && path.parent().is_some_and(mine_alone)
+    }
+
+    /// Creates or replaces a configuration file (mode 644), creating its
+    /// directory if needed. The new contents appear in one step.
+    pub fn write_file(&self, logical: impl AsRef<Path>, contents: &str) -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let path = self.resolve(logical);
+        let mut staging = path.clone().into_os_string();
+        staging.push(".vinux-new");
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&staging, contents)?;
+        std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o644))?;
+        std::fs::rename(&staging, &path)
+    }
+
+    /// Like [`Host::write_file`], for a file nobody else may tamper with: its
+    /// directory ends up writable by the owner only (mode 755), whatever the
+    /// umask says.
+    pub fn write_private_file(&self, logical: impl AsRef<Path>, contents: &str) -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        if let Some(parent) = self.resolve(&logical).parent() {
+            std::fs::create_dir_all(parent)?;
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755))?;
+        }
+        self.write_file(logical, contents)
+    }
+
+    pub fn remove_file(&self, logical: impl AsRef<Path>) -> io::Result<()> {
+        ignore_missing(std::fs::remove_file(self.resolve(logical)))
+    }
+
+    /// Writes a value into an existing kernel attribute, such as a file under
+    /// `/sys`. Never creates the file.
+    pub fn write_value(&self, logical: impl AsRef<Path>, value: &str) -> io::Result<()> {
+        use std::io::Write;
+        let mut attribute =
+            std::fs::OpenOptions::new().write(true).truncate(true).open(self.resolve(logical))?;
+        attribute.write_all(value.as_bytes())
+    }
+
+    pub fn set_xattr(&self, logical: impl AsRef<Path>, name: &str, value: &[u8]) -> io::Result<()> {
+        let path = self.resolve(logical);
+        if self.is_captured() {
+            return std::fs::write(sidecar(path, name), value);
+        }
+        Ok(rustix::fs::setxattr(path, name, value, rustix::fs::XattrFlags::empty())?)
+    }
+
+    pub fn remove_xattr(&self, logical: impl AsRef<Path>, name: &str) -> io::Result<()> {
+        let path = self.resolve(logical);
+        if self.is_captured() {
+            return ignore_missing(std::fs::remove_file(sidecar(path, name)));
+        }
+        match rustix::fs::removexattr(path, name) {
+            Err(rustix::io::Errno::NODATA) => Ok(()),
+            other => Ok(other?),
+        }
+    }
+
+    /// Runs a command to completion. A captured tree has no system to run
+    /// commands against, so there it does nothing.
+    pub fn run(&self, program: &str, args: &[String]) -> io::Result<()> {
+        if self.is_captured() {
+            return Ok(());
+        }
+        let status = std::process::Command::new(program).args(args).status()?;
+        if status.success() {
+            return Ok(());
+        }
+        Err(io::Error::other(format!("`{program}` failed: {status}")))
     }
 }
 
@@ -255,6 +368,88 @@ mod tests {
             Some(PathBuf::from("/usr/share/openxr/1/openxr_monado.json"))
         );
         assert_eq!(host.canonical("/cfg/missing.json"), None);
+    }
+
+    #[test]
+    fn write_file_creates_parents_and_replaces_contents_exactly() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let host = host(dir.path(), &[]);
+
+        host.write_file("/etc/udev/rules.d/70-vinux.rules", "first\n").unwrap();
+        host.write_file("/etc/udev/rules.d/70-vinux.rules", "second\n").unwrap();
+
+        assert_eq!(host.read_raw("/etc/udev/rules.d/70-vinux.rules").as_deref(), Some("second\n"));
+        assert_eq!(host.list("/etc/udev/rules.d"), ["70-vinux.rules"], "no temporary file is left behind");
+        let mode =
+            fs::metadata(dir.path().join("etc/udev/rules.d/70-vinux.rules")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o644);
+    }
+
+    #[test]
+    fn remove_file_is_fine_with_a_file_that_is_already_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = host(dir.path(), &[]);
+        host.write_file("/etc/vinux.conf", "x").unwrap();
+
+        host.remove_file("/etc/vinux.conf").unwrap();
+        host.remove_file("/etc/vinux.conf").unwrap();
+
+        assert_eq!(host.read_raw("/etc/vinux.conf"), None);
+    }
+
+    #[test]
+    fn write_value_sets_an_existing_attribute_and_never_creates_one() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("sys/module/usbcore/parameters")).unwrap();
+        fs::write(dir.path().join("sys/module/usbcore/parameters/autosuspend"), "2000\n").unwrap();
+        let host = host(dir.path(), &[]);
+
+        host.write_value("/sys/module/usbcore/parameters/autosuspend", "-1").unwrap();
+
+        assert_eq!(host.read("/sys/module/usbcore/parameters/autosuspend").as_deref(), Some("-1"));
+        assert!(host.write_value("/sys/module/usbcore/parameters/missing", "1").is_err());
+        assert!(!host.is_file("/sys/module/usbcore/parameters/missing"));
+    }
+
+    #[test]
+    fn extended_attributes_can_be_set_and_removed_in_a_captured_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = host(dir.path(), &[]);
+        host.write_file("/usr/bin/monado-service", "").unwrap();
+
+        host.set_xattr("/usr/bin/monado-service", "security.capability", &[1, 2]).unwrap();
+        assert_eq!(host.xattr("/usr/bin/monado-service", "security.capability"), Some(vec![1, 2]));
+
+        host.remove_xattr("/usr/bin/monado-service", "security.capability").unwrap();
+        host.remove_xattr("/usr/bin/monado-service", "security.capability").unwrap();
+        assert_eq!(host.xattr("/usr/bin/monado-service", "security.capability"), None);
+    }
+
+    #[test]
+    fn commands_run_on_the_live_machine_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let captured = host(dir.path(), &[]);
+        let live = Host::at("/", [("PATH".to_owned(), "/usr/bin:/bin".to_owned())]);
+
+        assert!(captured.run("false", &[]).is_ok(), "a captured tree has nothing to run commands against");
+        assert!(live.run("true", &[]).is_ok());
+        assert_eq!(live.run("false", &[]).unwrap_err().to_string(), "`false` failed: exit status: 1");
+        assert!(live.run("vinux-no-such-command", &[]).is_err());
+    }
+
+    #[test]
+    fn owner_writable_reads_the_permission_bits() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let host = host(dir.path(), &[]);
+        host.write_file("/sys/rw", "").unwrap();
+        host.write_file("/sys/ro", "").unwrap();
+        fs::set_permissions(dir.path().join("sys/ro"), fs::Permissions::from_mode(0o444)).unwrap();
+
+        assert!(host.is_owner_writable("/sys/rw"));
+        assert!(!host.is_owner_writable("/sys/ro"));
+        assert!(!host.is_owner_writable("/sys/missing"));
     }
 
     #[test]

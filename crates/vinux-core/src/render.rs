@@ -4,6 +4,7 @@ use std::fmt::Write;
 
 use crate::check::{Finding, Status};
 use crate::doctor::{HeadsetReport, Report, Verdict};
+use crate::fix::{Applied, Outcome, Plan, Step};
 
 /// How each status is written: `(label, ANSI colour)`.
 const fn style(status: Status) -> (&'static str, &'static str) {
@@ -26,15 +27,20 @@ pub fn text(report: &Report, color: bool) -> String {
     }
     write_system(&mut out, &report.system, color);
     write_skipped_recipes(&mut out, &report.catalog_errors);
-    write_summary(&mut out, report);
-    out
+    out + &summary(report)
+}
+
+/// A status label padded to `width`, coloured when asked. The padding stays
+/// outside the colour codes so columns line up either way.
+fn label(text: &str, ansi: &str, width: usize, color: bool) -> String {
+    let padding = " ".repeat(width.saturating_sub(text.len()));
+    if color { format!("\u{1b}[{ansi}m{text}\u{1b}[0m{padding}") } else { format!("{text}{padding}") }
 }
 
 fn write_finding(out: &mut String, finding: &Finding, color: bool) {
-    let (label, ansi) = style(finding.status);
-    let padding = " ".repeat(LABEL_WIDTH - label.len());
-    let label = if color { format!("\u{1b}[{ansi}m{label}\u{1b}[0m") } else { label.to_owned() };
-    let _ = writeln!(out, "  {label}{padding}  {}: {}", finding.title, finding.detail);
+    let (text, ansi) = style(finding.status);
+    let label = label(text, ansi, LABEL_WIDTH, color);
+    let _ = writeln!(out, "  {label}  {}: {}", finding.title, finding.detail);
 
     // The reason only matters once something needs doing.
     let why = finding.why.as_ref().filter(|_| finding.status != Status::Pass);
@@ -89,26 +95,106 @@ fn write_skipped_recipes(out: &mut String, errors: &[String]) {
     out.push('\n');
 }
 
-fn write_summary(out: &mut String, report: &Report) {
+/// The last lines of a report: the verdict, with the counts behind it or,
+/// when no headset is plugged in, what to do about that.
+pub fn summary(report: &Report) -> String {
     let verdict = report.verdict();
     if verdict == Verdict::NoHeadset {
         let known = report.known_headsets.join(", ");
-        let _ = writeln!(out, "{}.\nvinux knows: {known}\n{NO_HEADSET_HINT}", verdict.headline());
-        return;
+        return format!("{}.\nvinux knows: {known}\n{NO_HEADSET_HINT}\n", verdict.headline());
     }
     let count = |status| report.count(status);
-    let _ = writeln!(
-        out,
-        "{}: {} failed, {} warnings, {} passed",
+    format!(
+        "{}: {} failed, {} warnings, {} passed\n",
         verdict.headline(),
         count(Status::Fail),
         count(Status::Warn),
         count(Status::Pass)
-    );
+    )
 }
 
 /// What to do when the doctor finds no headset.
 pub const NO_HEADSET_HINT: &str = "Plug the headset in and power it, then run the doctor again.";
+
+/// `1 change`, `2 changes`.
+fn counted(count: usize, noun: &str) -> String {
+    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
+}
+
+fn step_lines(marker: &str, step: &Step, note: &str) -> String {
+    let indent = " ".repeat(marker.len() + 1);
+    format!("  {marker} {}{note}\n  {indent}for: {}\n", step.action.describe(), step.fixes.join("; "))
+}
+
+/// Renders what `vinux fix` would do. Optional steps are numbered with the
+/// rest when they are included, and listed apart when they are not.
+pub fn plan(plan: &Plan, include_optional: bool) -> String {
+    let (selected, held_back): (Vec<&Step>, Vec<&Step>) =
+        plan.steps.iter().partition(|step| include_optional || !step.optional);
+    if selected.is_empty() && held_back.is_empty() && plan.manual.is_empty() {
+        return "Nothing to fix.\n".to_owned();
+    }
+
+    let numbered = selected.iter().enumerate().map(|(index, step)| {
+        step_lines(&format!("{}.", index + 1), step, if step.optional { " (optional)" } else { "" })
+    });
+    let changes = match selected.len() {
+        0 => "Nothing vinux can change itself.\n".to_owned(),
+        count => format!("vinux can make {}:\n\n{}", counted(count, "change"), numbered.collect::<String>()),
+    };
+    let optional = held_back.iter().map(|step| step_lines("-", step, "")).collect::<String>();
+    let manual = plan
+        .manual
+        .iter()
+        .map(|step| format!("  - {}: {}\n    {}\n", step.title, step.detail, step.instructions))
+        .collect::<String>();
+
+    let sections = [
+        (true, changes),
+        (!held_back.is_empty(), format!("Optional, included with --optional:\n\n{optional}")),
+        (!plan.manual.is_empty(), format!("You need to do these yourself:\n\n{manual}")),
+    ];
+    let shown: Vec<String> = sections.into_iter().filter(|(shown, _)| *shown).map(|(_, text)| text).collect();
+    shown.join("\n")
+}
+
+/// How each outcome is written: `(label, ANSI colour)`.
+const fn outcome_style(outcome: &Outcome) -> (&'static str, &'static str) {
+    match outcome {
+        Outcome::Done { .. } => ("done", "32"),
+        Outcome::Unchanged { .. } => ("unchanged", "36"),
+        Outcome::Failed { .. } => ("FAILED", "31"),
+    }
+}
+
+const OUTCOME_WIDTH: usize = "unchanged".len();
+
+/// Renders what became of each change.
+pub fn outcomes(outcomes: &[Outcome], color: bool) -> String {
+    let mut out = String::new();
+    for outcome in outcomes {
+        let (text, ansi) = outcome_style(outcome);
+        let _ = writeln!(out, "  {}  {}", label(text, ansi, OUTCOME_WIDTH, color), outcome.description());
+        if let Outcome::Failed { reason, .. } = outcome {
+            let _ = writeln!(out, "  {}  {reason}", " ".repeat(OUTCOME_WIDTH));
+        }
+    }
+    out
+}
+
+/// Renders what `vinux revert` would undo.
+pub fn undo_list(entries: &[Applied]) -> String {
+    let lines = entries
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(index, applied)| format!("  {}. {}\n", index + 1, applied.description));
+    format!(
+        "vinux will undo {}, latest first:\n\n{}",
+        counted(entries.len(), "change"),
+        lines.collect::<String>()
+    )
+}
 
 /// Renders the report as JSON, with the verdict alongside its fields.
 pub fn json(report: &Report) -> String {
@@ -125,6 +211,7 @@ pub fn json(report: &Report) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fix::{Action, ManualStep};
     use crate::recipe::KnownIssue;
 
     fn finding(status: Status, title: &str, detail: &str) -> Finding {
@@ -237,6 +324,107 @@ Plug the headset in and power it, then run the doctor again.
         assert_eq!(value["headsets"][0]["id"], "test-hmd");
         assert_eq!(value["headsets"][0]["findings"][0]["status"], "fail");
         assert_eq!(value["known_headsets"][0], "Test HMD");
+    }
+
+    fn step(action: Action, fixes: &[&str], optional: bool) -> Step {
+        Step { action, fixes: fixes.iter().map(|title| title.to_string()).collect(), optional }
+    }
+
+    fn sample_plan() -> Plan {
+        let capability = Action::FileCapability {
+            path: "/usr/bin/monado-service".into(),
+            capability: "cap_sys_nice".into(),
+        };
+        let param =
+            Action::ModuleParam { module: "usbcore".into(), param: "autosuspend".into(), value: "-1".into() };
+        Plan {
+            steps: vec![
+                step(capability, &["Monado may raise its own priority", "Another check"], false),
+                step(param, &["USB autosuspend is off system-wide"], true),
+            ],
+            manual: vec![ManualStep {
+                title: "Basalt is installed".into(),
+                detail: "`libbasalt.so` is not installed".into(),
+                instructions: "Install Basalt.".into(),
+            }],
+        }
+    }
+
+    #[test]
+    fn a_plan_lists_changes_then_optional_ones_then_what_is_left_to_the_user() {
+        let expected = "\
+vinux can make 1 change:
+
+  1. Give /usr/bin/monado-service the cap_sys_nice capability
+     for: Monado may raise its own priority; Another check
+
+Optional, included with --optional:
+
+  - Set usbcore.autosuspend to -1, now and at every boot
+    for: USB autosuspend is off system-wide
+
+You need to do these yourself:
+
+  - Basalt is installed: `libbasalt.so` is not installed
+    Install Basalt.
+";
+
+        assert_eq!(plan(&sample_plan(), false), expected);
+    }
+
+    #[test]
+    fn optional_changes_are_numbered_with_the_rest_when_included() {
+        let text = plan(&sample_plan(), true);
+
+        assert!(text.starts_with("vinux can make 2 changes:\n"), "{text}");
+        assert!(
+            text.contains("  2. Set usbcore.autosuspend to -1, now and at every boot (optional)\n"),
+            "{text}"
+        );
+        assert!(!text.contains("--optional"), "{text}");
+    }
+
+    #[test]
+    fn a_plan_without_changes_says_so() {
+        let mut only_manual = sample_plan();
+        only_manual.steps.clear();
+
+        assert_eq!(plan(&Plan::default(), false), "Nothing to fix.\n");
+        assert!(
+            plan(&only_manual, false)
+                .starts_with("Nothing vinux can change itself.\n\nYou need to do these yourself:\n")
+        );
+    }
+
+    #[test]
+    fn outcomes_line_up_and_failures_give_the_reason() {
+        let results = [
+            Outcome::Done { description: "Write the rules".into() },
+            Outcome::Unchanged { description: "Give the capability".into() },
+            Outcome::Failed { description: "Set the parameter".into(), reason: "it is read-only".into() },
+        ];
+
+        let expected = concat!(
+            "  done       Write the rules\n",
+            "  unchanged  Give the capability\n",
+            "  FAILED     Set the parameter\n",
+            "             it is read-only\n",
+        );
+        assert_eq!(outcomes(&results, false), expected);
+        assert!(outcomes(&results, true).contains("\u{1b}[31mFAILED\u{1b}[0m     Set the parameter"));
+    }
+
+    #[test]
+    fn the_undo_list_shows_the_latest_change_first() {
+        let entries = [
+            Applied { description: "First".into(), undo: Vec::new() },
+            Applied { description: "Second".into(), undo: Vec::new() },
+        ];
+
+        assert_eq!(
+            undo_list(&entries),
+            "vinux will undo 2 changes, latest first:\n\n  1. Second\n  2. First\n"
+        );
     }
 
     #[test]

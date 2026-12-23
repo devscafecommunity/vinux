@@ -49,18 +49,23 @@ const NAMES: &[&str] = &[
 ];
 
 /// The capabilities a file grants to the process that executes it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FileCaps {
     /// Whether the permitted set is also raised into the effective set.
     pub effective: bool,
     pub permitted: u64,
+    pub inheritable: u64,
+    /// The user namespace owner the capabilities are limited to, if any.
+    pub root_id: Option<u32>,
 }
 
 const REVISION_MASK: u32 = 0xff00_0000;
 const EFFECTIVE_FLAG: u32 = 0x0000_0001;
+const REVISION_2: u32 = 0x0200_0000;
+const REVISION_3: u32 = 0x0300_0000;
 
 /// `(revision, attribute length in bytes, 32-bit words per capability set)`.
-const LAYOUTS: &[(u32, usize, usize)] = &[(0x0100_0000, 12, 1), (0x0200_0000, 20, 2), (0x0300_0000, 24, 2)];
+const LAYOUTS: &[(u32, usize, usize)] = &[(0x0100_0000, 12, 1), (REVISION_2, 20, 2), (REVISION_3, 24, 2)];
 
 /// The number of a capability given its name, in any letter case.
 pub fn number(name: &str) -> Option<u8> {
@@ -75,20 +80,53 @@ pub fn parse(raw: &[u8]) -> Option<FileCaps> {
         Some(u32::from_le_bytes(bytes.try_into().ok()?))
     };
     let magic = word(0)?;
-    let (_, length, words) = LAYOUTS.iter().find(|(revision, ..)| *revision == magic & REVISION_MASK)?;
+    let (revision, length, words) =
+        LAYOUTS.iter().find(|(revision, ..)| *revision == magic & REVISION_MASK)?;
     if raw.len() != *length {
         return None;
     }
-    // Each set is stored as (permitted, inheritable) pairs, low word first.
-    let permitted =
-        (0..*words).try_fold(0u64, |set, i| Some(set | u64::from(word(1 + i * 2)?) << (32 * i)))?;
-    Some(FileCaps { effective: magic & EFFECTIVE_FLAG != 0, permitted })
+    // The sets are interleaved as (permitted, inheritable) pairs, low word first.
+    let set = |offset: usize| {
+        (0..*words).try_fold(0u64, |set, i| Some(set | u64::from(word(offset + i * 2)?) << (32 * i)))
+    };
+    Some(FileCaps {
+        effective: magic & EFFECTIVE_FLAG != 0,
+        permitted: set(1)?,
+        inheritable: set(2)?,
+        root_id: if *revision == REVISION_3 { word(5) } else { None },
+    })
+}
+
+/// The attribute for a file that should also grant `capability`, keeping
+/// whatever valid capabilities it has now.
+pub fn grant(existing: Option<&[u8]>, capability: u8) -> Vec<u8> {
+    existing.and_then(parse).unwrap_or_default().with(capability).encode()
 }
 
 impl FileCaps {
     /// Whether executing the file gives the process this capability outright.
     pub fn grants(&self, capability: u8) -> bool {
         self.effective && self.permitted & (1u64 << capability) != 0
+    }
+
+    /// Adds a capability the way `setcap <name>+eip` does.
+    pub fn with(mut self, capability: u8) -> Self {
+        self.effective = true;
+        self.permitted |= 1u64 << capability;
+        self.inheritable |= 1u64 << capability;
+        self
+    }
+
+    /// Encodes the attribute: revision 3 when limited to a namespace,
+    /// revision 2 otherwise.
+    pub fn encode(&self) -> Vec<u8> {
+        let revision = if self.root_id.is_some() { REVISION_3 } else { REVISION_2 };
+        let magic = revision | if self.effective { EFFECTIVE_FLAG } else { 0 };
+        let halves = |set: u64| [set as u32, (set >> 32) as u32];
+        let [permitted_low, permitted_high] = halves(self.permitted);
+        let [inheritable_low, inheritable_high] = halves(self.inheritable);
+        let words = [magic, permitted_low, inheritable_low, permitted_high, inheritable_high];
+        words.into_iter().chain(self.root_id).flat_map(u32::to_le_bytes).collect()
     }
 }
 
@@ -142,6 +180,49 @@ mod tests {
 
         assert!(parse(&rev1).unwrap().grants(23));
         assert!(parse(&rev3).unwrap().grants(23));
+    }
+
+    #[test]
+    fn encoding_reproduces_what_setcap_writes() {
+        assert_eq!(FileCaps::default().with(23).encode(), SYS_NICE_EIP);
+    }
+
+    #[test]
+    fn encoding_round_trips_every_field() {
+        let caps = FileCaps {
+            effective: true,
+            permitted: 1 << 39 | 1 << 5,
+            inheritable: 1 << 23,
+            root_id: Some(1000),
+        };
+
+        assert_eq!(parse(&caps.encode()), Some(caps));
+    }
+
+    #[test]
+    fn granting_starts_fresh_on_a_file_without_capabilities() {
+        assert_eq!(grant(None, 23), SYS_NICE_EIP);
+        assert_eq!(grant(Some(&[1, 2, 3]), 23), SYS_NICE_EIP);
+    }
+
+    #[test]
+    fn granting_keeps_the_capabilities_already_there() {
+        let net_admin = FileCaps::default().with(12).encode();
+
+        let both = parse(&grant(Some(&net_admin), 23)).unwrap();
+
+        assert!(both.grants(12));
+        assert!(both.grants(23));
+    }
+
+    #[test]
+    fn a_revision_1_attribute_is_rewritten_as_revision_2() {
+        let rev1 = [0x01, 0, 0, 0x01, 0, 0, 0x80, 0, 0, 0, 0, 0];
+
+        let rewritten = parse(&rev1).unwrap().encode();
+
+        assert_eq!(rewritten.len(), 20);
+        assert!(parse(&rewritten).unwrap().grants(23));
     }
 
     #[test]

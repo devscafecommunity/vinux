@@ -58,34 +58,61 @@ pub fn run(host: &Host) -> Report {
 pub fn run_with(host: &Host, catalog: &Catalog) -> Report {
     let devices = usb::scan(host);
     Report {
-        headsets: catalog.recipes().iter().filter_map(|recipe| examine(host, recipe, &devices)).collect(),
+        headsets: detect(catalog, &devices).iter().map(|detected| examine(host, detected)).collect(),
         system: system::findings(host),
         known_headsets: catalog.recipes().iter().map(|recipe| recipe.name.clone()).collect(),
         catalog_errors: catalog.errors.clone(),
     }
 }
 
-/// Checks one recipe, if its headset is plugged in.
-fn examine(host: &Host, recipe: &Recipe, devices: &[UsbDevice]) -> Option<HeadsetReport> {
-    let enumerated = |spec: &UsbMatch| devices.iter().find(|device| device.id == spec.id);
-    recipe.usb.iter().find(|spec| spec.identifies && enumerated(spec).is_some())?;
+/// A recipe whose headset is plugged in.
+pub(crate) struct Detected<'a> {
+    pub recipe: &'a Recipe,
+    /// The recipe's USB devices that are enumerated right now.
+    pub present: Vec<Present<'a>>,
+}
 
-    let present: Vec<Present> =
-        recipe.usb.iter().filter_map(|spec| Some(Present { spec, device: enumerated(spec)? })).collect();
-    let ctx = ProbeContext { host, present: &present };
-    let usb_findings = recipe.usb.iter().filter_map(|spec| usb_finding(spec, enumerated(spec)));
+/// The recipes whose headset is plugged in: those with an identifying USB
+/// device among `devices`.
+pub(crate) fn detect<'a>(catalog: &'a Catalog, devices: &'a [UsbDevice]) -> Vec<Detected<'a>> {
+    let enumerated = |spec: &UsbMatch| devices.iter().find(|device| device.id == spec.id);
+    let present = |recipe: &'a Recipe| {
+        recipe.usb.iter().filter_map(|spec| Some(Present { spec, device: enumerated(spec)? }))
+    };
+    catalog
+        .recipes()
+        .iter()
+        .map(|recipe| Detected { recipe, present: present(recipe).collect() })
+        .filter(|detected| detected.present.iter().any(|present| present.spec.identifies))
+        .collect()
+}
+
+impl Detected<'_> {
+    /// How each of the recipe's USB devices is connected.
+    pub(crate) fn usb_findings(&self) -> impl Iterator<Item = Finding> {
+        let device = |spec: &UsbMatch| {
+            self.present.iter().find(|present| std::ptr::eq(present.spec, spec)).map(|present| present.device)
+        };
+        self.recipe.usb.iter().filter_map(move |spec| usb_finding(spec, device(spec)))
+    }
+}
+
+/// Checks everything a plugged-in headset's recipe asks for.
+fn examine(host: &Host, detected: &Detected<'_>) -> HeadsetReport {
+    let recipe = detected.recipe;
+    let ctx = ProbeContext { host, present: &detected.present };
     let requirement_findings = recipe.requirements.iter().map(|requirement| requirement.check(&ctx));
 
-    Some(HeadsetReport {
+    HeadsetReport {
         id: recipe.id.clone(),
         name: recipe.name.clone(),
         vendor: recipe.vendor.clone(),
         family: recipe.family.clone(),
         runtime: recipe.runtime.clone(),
         driver: recipe.driver.clone(),
-        findings: usb_findings.chain(requirement_findings).collect(),
+        findings: detected.usb_findings().chain(requirement_findings).collect(),
         known_issues: recipe.known_issues.clone(),
-    })
+    }
 }
 
 /// How one of the headset's USB devices is connected. Optional devices that

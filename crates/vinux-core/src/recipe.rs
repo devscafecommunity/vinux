@@ -138,6 +138,8 @@ pub enum RecipeError {
     Parse { file: String, source: Box<toml::de::Error> },
     #[error("{file}: schema {found} is not supported, this vinux reads schema {SCHEMA}")]
     Schema { file: String, found: u32 },
+    #[error("{file}: id `{id}` must be lowercase letters, digits and dashes, like `hp-vr1000`")]
+    BadId { file: String, id: String },
     #[error("{file}: no [[usb]] entry has `identifies = true`, so the headset could never be detected")]
     NoIdentity { file: String },
     #[error("{file}: requirement id `{id}` is used more than once")]
@@ -163,7 +165,17 @@ struct Header {
 type Rule = fn(&str, &Recipe) -> Option<RecipeError>;
 
 /// Checks a parsed recipe must pass before it enters the catalog.
-const RULES: &[Rule] = &[detectable, unique_requirement_ids, known_capabilities];
+const RULES: &[Rule] = &[file_name_id, detectable, unique_requirement_ids, known_capabilities];
+
+/// Whether `id` is safe to build file names and udev labels from.
+pub fn is_valid_id(id: &str) -> bool {
+    let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    id.starts_with(|c: char| c.is_ascii_alphanumeric()) && id.chars().all(allowed)
+}
+
+fn file_name_id(file: &str, recipe: &Recipe) -> Option<RecipeError> {
+    (!is_valid_id(&recipe.id)).then(|| RecipeError::BadId { file: file.to_owned(), id: recipe.id.clone() })
+}
 
 fn detectable(file: &str, recipe: &Recipe) -> Option<RecipeError> {
     let detectable = recipe.usb.iter().any(|usb| usb.identifies);
@@ -345,6 +357,20 @@ mod tests {
         let error = error_for(&MINIMAL.replace("identifies = true", ""));
 
         assert!(error.contains("could never be detected"), "{error}");
+    }
+
+    #[test]
+    fn rejects_an_id_that_could_not_be_a_file_name() {
+        for bad in ["HP VR1000", "../etc", "-leading", ""] {
+            let error = error_for(&MINIMAL.replace("id = \"test-hmd\"", &format!("id = \"{bad}\"")));
+
+            assert_eq!(
+                error,
+                format!(
+                    "test.toml: id `{bad}` must be lowercase letters, digits and dashes, like `hp-vr1000`"
+                )
+            );
+        }
     }
 
     #[test]

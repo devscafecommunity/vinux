@@ -12,8 +12,11 @@ use vinux_core::fixture::{self, Tree};
 type Scenario = fn(&Tree);
 
 /// The machines this example can write, by name.
-const SCENARIOS: &[(&str, Scenario)] =
-    &[("ready", fixture::hp_vr1000_ready), ("fresh", fixture::hp_vr1000_fresh)];
+const SCENARIOS: &[(&str, Scenario)] = &[
+    ("ready", fixture::hp_vr1000_ready),
+    ("unconfigured", fixture::hp_vr1000_unconfigured),
+    ("fresh", fixture::hp_vr1000_fresh),
+];
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
