@@ -72,3 +72,7 @@ cargo test --workspace
 ```
 
 How the pieces fit: [Architecture](docs/architecture.md).
+
+## License
+
+[MIT](LICENSE).

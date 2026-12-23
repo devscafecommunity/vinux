@@ -5,6 +5,7 @@ members = ["crates/vinux-core", "crates/vinux-gui", "crates/vinux"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 repository = "https://github.com/devscafecommunity/vinux"
 
 [workspace.dependencies]

@@ -3,6 +3,7 @@ name = "vinux-core"
 description = "Device catalog, host probes and the doctor engine behind vinux"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 repository.workspace = true
 
 [dependencies]
