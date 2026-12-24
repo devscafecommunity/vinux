@@ -183,6 +183,93 @@ pub fn xdevs(instance: &xr::Instance, session: &xr::Session<xr::Headless>) -> xr
     ids.into_iter().map(describe).collect()
 }
 
+// ---- libmonado --------------------------------------------------------
+//
+// Monado's own management library, separate from OpenXR: no extension gets a
+// headless client a way to recenter the spaces it is only watching, so this
+// loads libmonado directly, the way `monado-ctl` does.
+
+/// `mnd_result_t`. Negative on failure.
+type MndResult = i32;
+const MND_SUCCESS: MndResult = 0;
+const MND_ERROR_RECENTERING_NOT_SUPPORTED: MndResult = -5;
+type RootCreate = unsafe extern "C" fn(*mut *mut c_void) -> MndResult;
+type RootDestroy = unsafe extern "C" fn(*mut *mut c_void);
+type RootRecenter = unsafe extern "C" fn(*mut c_void) -> MndResult;
+
+/// Why `recenter` could not move the runtime's local spaces to where the
+/// headset is now.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RecenterError {
+    /// libmonado is not installed, or not next to this runtime.
+    #[error("libmonado could not be loaded: {0}")]
+    NoLibrary(String),
+    /// Connected to libmonado, but not to a running service.
+    #[error("not connected to a running VR session")]
+    NotConnected,
+    /// The runtime has no recenter support for the devices it is driving.
+    #[error("this runtime cannot recenter its spaces")]
+    Unsupported,
+    /// Connected, but the recenter call itself failed.
+    #[error("the runtime refused to recenter ({0})")]
+    Refused(i32),
+}
+
+/// Whether `mnd_root_create` produced state the rest can use.
+fn created_ok(created: MndResult, root: *mut c_void) -> bool {
+    created == MND_SUCCESS && !root.is_null()
+}
+
+/// What `mnd_root_recenter_local_spaces` said, translated.
+fn interpret(result: MndResult) -> Result<(), RecenterError> {
+    match result {
+        MND_SUCCESS => Ok(()),
+        MND_ERROR_RECENTERING_NOT_SUPPORTED => Err(RecenterError::Unsupported),
+        other => Err(RecenterError::Refused(other)),
+    }
+}
+
+/// Moves the runtime's local and local-floor spaces to where the headset is
+/// right now, through `libmonado`'s `mnd_root_recenter_local_spaces`.
+pub fn recenter(library: &std::path::Path) -> Result<(), RecenterError> {
+    // SAFETY: `library` is loaded as a plain shared object; nothing here
+    // assumes anything about what else is loaded in this process.
+    let lib = unsafe { libloading::Library::new(library) }
+        .map_err(|error| RecenterError::NoLibrary(error.to_string()))?;
+    // SAFETY: each symbol is the function `monado.h` declares under that
+    // exact name, and the library stays loaded for every call below.
+    let (create, destroy, do_recenter) = unsafe {
+        let create: libloading::Symbol<RootCreate> = lib
+            .get(c"mnd_root_create".to_bytes_with_nul())
+            .map_err(|error| RecenterError::NoLibrary(error.to_string()))?;
+        let destroy: libloading::Symbol<RootDestroy> = lib
+            .get(c"mnd_root_destroy".to_bytes_with_nul())
+            .map_err(|error| RecenterError::NoLibrary(error.to_string()))?;
+        let recenter: libloading::Symbol<RootRecenter> = lib
+            .get(c"mnd_root_recenter_local_spaces".to_bytes_with_nul())
+            .map_err(|error| RecenterError::NoLibrary(error.to_string()))?;
+        (create.into_raw(), destroy.into_raw(), recenter.into_raw())
+    };
+
+    let mut root: *mut c_void = std::ptr::null_mut();
+    // SAFETY: `root` outlives the call and is zero-initialised, as the
+    // header requires for an output parameter.
+    let created = unsafe { create(&mut root) };
+    if !created_ok(created, root) {
+        return Err(RecenterError::NotConnected);
+    }
+
+    // SAFETY: `root` was just created above and nothing else can free it
+    // before `destroy` runs, below.
+    let result = unsafe { do_recenter(root) };
+
+    // SAFETY: `root` points at the state `create` returned; `destroy`
+    // null-checks and zeroes it, so this is the last use of the pointer.
+    unsafe { destroy(&mut root) };
+
+    interpret(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,5 +305,28 @@ mod tests {
         assert_eq!(size_of::<XDevProperties>(), 536);
         assert_eq!(offset_of!(CreateXDevSpaceInfo, offset), 32);
         assert_eq!(size_of::<CreateXDevSpaceInfo>(), 32 + 28 + 4);
+    }
+
+    #[test]
+    fn a_library_that_does_not_exist_is_reported_without_touching_anything_else() {
+        let error = recenter(std::path::Path::new("/does/not/exist/libmonado.so"));
+
+        assert!(matches!(error, Err(RecenterError::NoLibrary(_))), "{error:?}");
+    }
+
+    #[test]
+    fn root_creation_needs_success_and_a_real_pointer() {
+        let dummy = std::ptr::dangling_mut::<c_void>();
+
+        assert!(created_ok(MND_SUCCESS, dummy));
+        assert!(!created_ok(MND_SUCCESS, std::ptr::null_mut()), "no state, whatever the code said");
+        assert!(!created_ok(-3, dummy), "a non-zero code is a failure even with a pointer");
+    }
+
+    #[test]
+    fn the_recenter_result_is_translated_one_way_each() {
+        assert_eq!(interpret(MND_SUCCESS), Ok(()));
+        assert_eq!(interpret(-5), Err(RecenterError::Unsupported), "monado.h pins this code to -5");
+        assert_eq!(interpret(-4), Err(RecenterError::Refused(-4)), "the code itself is kept");
     }
 }

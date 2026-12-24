@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 vinux-core.workspace = true
 openxr.workspace = true
+libloading.workspace = true
 thiserror.workspace = true
 
 # The one crate that talks to C: `raw.rs` opts out of the ban on unsafe code,
