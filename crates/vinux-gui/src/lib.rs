@@ -2,11 +2,13 @@
 //! runs on and keeps it current while headsets are plugged in and set up.
 
 mod app;
+mod feed;
 mod live;
+mod session;
 mod style;
 mod view;
 
-pub use app::{App, Message, Start};
+pub use app::{App, Message, Page, Start};
 
 /// Opens the vinux window on `start` and runs until it is closed.
 pub fn run(start: Start) -> iced::Result {

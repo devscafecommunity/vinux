@@ -7,6 +7,7 @@ use vinux_core::live::{Event, Frame, Hello, Monitor, Record, State, Status};
 
 use super::camera::{Camera, Preset};
 use super::space::Vec3;
+use crate::feed::Line;
 
 /// Seconds of movement every device leaves behind it.
 pub const TRAIL_SECONDS: f64 = 3.0;
@@ -50,6 +51,8 @@ pub struct Session {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Message {
+    /// The next line from `vinux live --json`.
+    Line(Line),
     /// The next record of the stream.
     Record(Record),
     /// The stream is over.
@@ -73,6 +76,11 @@ impl Session {
 
     pub fn update(&mut self, message: Message) {
         match message {
+            Message::Line(Line::Text(line)) => self.read(&line),
+            Message::Line(Line::Failed(why)) => {
+                self.lose(Status { state: State::Unsupported, detail: why });
+            }
+            Message::Line(Line::Ended) => self.end(),
             Message::Record(Record::Hello(hello)) => self.connect(hello),
             Message::Record(Record::Frame(frame)) => self.sample(frame),
             Message::Record(Record::Status(status)) => self.lose(status),
@@ -81,6 +89,14 @@ impl Session {
             Message::Zoom(notches) => self.camera = self.camera.zoom(notches),
             Message::Look(preset) => self.camera = preset.camera(),
             Message::Pause(paused) => self.pause(paused),
+        }
+    }
+
+    /// Takes a line of the stream. One that is not a record is skipped: a
+    /// newer vinux may write kinds this one does not know.
+    fn read(&mut self, line: &str) {
+        if let Ok(record) = vinux_core::live::decode(line) {
+            self.update(Message::Record(record));
         }
     }
 
@@ -345,6 +361,31 @@ mod tests {
         assert_eq!(session.frame.as_ref().unwrap().time, 2.03);
         assert_eq!(session.trails[&7].len(), 1, "no line across the time it was paused");
         assert_eq!(whats(&session), [What::Appeared], "moving while paused is not a jump");
+    }
+
+    #[test]
+    fn it_reads_the_stream_line_by_line_and_skips_what_it_does_not_know() {
+        let lines =
+            fixture::live_session().into_iter().take(2).map(|record| vinux_core::live::encode(&record));
+        let mut session = Session::default();
+
+        session.update(Message::Line(Line::Text("{\"kind\":\"from-the-future\"}".into())));
+        lines.for_each(|line| session.update(Message::Line(Line::Text(line))));
+
+        assert!(matches!(session.link, Link::Watching(_)));
+        assert_eq!(session.frame.as_ref().map(|frame| frame.devices.len()), Some(3));
+    }
+
+    #[test]
+    fn a_command_that_could_not_start_or_ended_stops_the_view() {
+        let mut session = Session::default();
+        session.update(Message::Line(Line::Failed("vinux could not start".into())));
+        session.update(Message::Line(Line::Ended));
+        assert_eq!(session.link, Link::Stopped("vinux could not start".into()));
+
+        let mut session = after([hello()]);
+        session.update(Message::Line(Line::Ended));
+        assert_eq!(session.link, Link::Stopped("The stream ended.".into()));
     }
 
     #[test]

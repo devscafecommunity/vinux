@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 vinux-core.workspace = true
 iced.workspace = true
+rustix.workspace = true
 
 [dev-dependencies]
 vinux-core = { workspace = true, features = ["fixture"] }

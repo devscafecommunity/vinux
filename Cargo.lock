@@ -3457,6 +3457,7 @@ version = "0.1.0"
 dependencies = [
  "iced",
  "iced_test",
+ "rustix 1.1.7",
  "tempfile",
  "vinux-core",
 ]

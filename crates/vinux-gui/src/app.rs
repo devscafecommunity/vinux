@@ -6,9 +6,11 @@ use std::time::Duration;
 use iced::{Element, Subscription, Task, Theme};
 use vinux_core::doctor::{self, Report};
 use vinux_core::fix::{self, Applied, Outcome, Plan, Prompt, Request};
-use vinux_core::{Host, render};
+use vinux_core::recipe::Mode;
+use vinux_core::{Host, render, run};
 
-use crate::{live, style, view};
+use crate::feed::{Feed, Source};
+use crate::{live, session, style, view};
 
 /// How often the machine is checked again, so plugging a headset in or fixing
 /// a problem shows up without pressing anything.
@@ -22,20 +24,33 @@ pub struct Scan {
     pub plan: Plan,
     /// What vinux has changed here and not undone.
     pub applied: Vec<Applied>,
+    /// The VR session that is running, whoever started it.
+    pub session: Option<run::State>,
+    /// The ways the plugged-in headset can be run, the default first.
+    pub modes: Vec<Mode>,
+    /// Why a session could not start right now.
+    pub blocked: Option<String>,
 }
 
 impl Scan {
     pub fn of(host: &Host) -> Self {
-        Self { report: doctor::run(host), plan: fix::plan(host), applied: fix::journal(host) }
+        Self {
+            report: doctor::run(host),
+            plan: fix::plan(host),
+            applied: fix::journal(host),
+            session: run::running(host),
+            modes: run::available_modes(host),
+            blocked: run::plan(host, None).err().map(|blocked| blocked.to_string()),
+        }
     }
 }
 
 /// What the window opens on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Start {
-    /// The doctor's report.
+    /// The overview.
     #[default]
-    Report,
+    Home,
     /// The live view, already watching.
     Live,
 }
@@ -44,7 +59,7 @@ impl Start {
     /// What has to happen before the window shows what it was opened for.
     const fn opening(self) -> Option<Message> {
         match self {
-            Self::Report => None,
+            Self::Home => Some(Message::Go(Page::Home)),
             Self::Live => Some(Message::OpenLive),
         }
     }
@@ -53,21 +68,29 @@ impl Start {
 /// What the window is showing.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Screen {
+    /// The overview: the headset, whether VR runs, and the way to the rest.
+    Home,
+    /// The doctor's report.
     Report,
     /// The changes about to be made. The plan is the one the user is reading:
     /// later scans do not alter it.
-    ReviewFix {
-        plan: Plan,
-        include_optional: bool,
-    },
+    ReviewFix { plan: Plan, include_optional: bool },
     /// The changes about to be undone.
-    ReviewUndo {
-        applied: Vec<Applied>,
-    },
+    ReviewUndo { applied: Vec<Applied> },
     /// Waiting for the password prompt and the changes behind it.
     Working(Job),
     /// The room as the runtime sees it, while it runs.
     Live,
+    /// The VR session: its state, the modes and what the runtime writes.
+    Session,
+}
+
+/// The pages the sidebar leads to that need nothing done on the way in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Home,
+    Doctor,
+    Session,
 }
 
 /// The two things vinux does with administrator rights.
@@ -96,9 +119,11 @@ pub struct App {
     pub(crate) copied: bool,
     /// What the live view shows.
     pub(crate) live: live::Session,
-    /// The vinux binary, which the live view runs to get its stream. `None`
-    /// leaves the stream to whoever sends [`Message::Live`].
-    live_program: Option<PathBuf>,
+    /// The VR session this window started.
+    pub(crate) session: session::Session,
+    /// The vinux binary, which the live view and the session run to do
+    /// their work. `None` leaves both to whoever sends their messages.
+    program: Option<PathBuf>,
     /// How many times the live view has asked for its stream.
     live_attempt: u32,
 }
@@ -108,7 +133,7 @@ pub enum Message {
     /// Time to look at the machine again.
     Rescan,
     /// A scan finished.
-    Scanned(Scan),
+    Scanned(Box<Scan>),
     /// Put the report on the clipboard as text.
     CopyReport,
     /// Show the changes vinux would make.
@@ -130,12 +155,18 @@ pub enum Message {
     OpenLive,
     /// Something for the live view: the stream, or the pointer.
     Live(live::Message),
+    /// Show one of the plain pages.
+    Go(Page),
+    /// Something for the VR session.
+    Session(session::Message),
+    /// The running session was asked to stop, or could not be.
+    StopAsked(Result<(), String>),
 }
 
 /// Looks at the machine off the UI thread.
 fn scan(host: &Host) -> Task<Message> {
     let host = host.clone();
-    Task::perform(async move { Scan::of(&host) }, Message::Scanned)
+    Task::perform(async move { Box::new(Scan::of(&host)) }, Message::Scanned)
 }
 
 /// Runs a job off the UI thread. This is where the password prompt appears.
@@ -192,7 +223,7 @@ impl Job {
 
 impl App {
     pub fn boot(start: Start) -> (Self, Task<Message>) {
-        let mut app = Self { live_program: std::env::current_exe().ok(), ..Self::on(Host::live()) };
+        let mut app = Self { program: std::env::current_exe().ok(), ..Self::on(Host::live()) };
         let opened = start.opening().map_or_else(Task::none, |message| app.update(message));
         let first_scan = scan(&app.host);
         (app, Task::batch([first_scan, opened]))
@@ -207,7 +238,8 @@ impl App {
             notice: None,
             copied: false,
             live: live::Session::default(),
-            live_program: None,
+            session: session::Session::default(),
+            program: None,
             live_attempt: 0,
         }
     }
@@ -220,7 +252,7 @@ impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Rescan => scan(&self.host),
-            Message::Scanned(scan) => self.show(scan),
+            Message::Scanned(scan) => self.show(*scan),
             Message::CopyReport => self.copy_report(),
             Message::ReviewFix => {
                 self.review(|scan| Screen::ReviewFix { plan: scan.plan.clone(), include_optional: false })
@@ -234,6 +266,9 @@ impl App {
             Message::DismissNotice => self.dismiss_notice(),
             Message::OpenLive => self.open_live(),
             Message::Live(message) => self.watch(message),
+            Message::Go(page) => self.go_to(page.screen()),
+            Message::Session(message) => self.run_session(message),
+            Message::StopAsked(asked) => self.stop_asked(asked),
         }
     }
 
@@ -311,6 +346,49 @@ impl App {
         Task::none()
     }
 
+    /// What VR is doing on this machine, as far as the last scan and this
+    /// window's own session know.
+    pub(crate) fn vr_status(&self) -> session::Status<'_> {
+        let scan = self.scan.as_ref();
+        let running = scan.and_then(|scan| scan.session.as_ref());
+        self.session.status(running, scan.and_then(|scan| scan.blocked.as_deref()))
+    }
+
+    fn run_session(&mut self, message: session::Message) -> Task<Message> {
+        use session::Message as Session;
+        let status = self.vr_status();
+        let (allowed, follow_up): (bool, fn(&mut Self) -> Task<Message>) = match &message {
+            Session::Start => (status.can_start(), |app| app.go_to(Screen::Session)),
+            Session::Stop => (status.can_stop(), Self::ask_to_stop),
+            // The session is over: see what it left behind right away.
+            Session::Line(crate::feed::Line::Ended) => (true, |app| scan(&app.host)),
+            Session::Choose(_) | Session::Line(_) => (true, |_| Task::none()),
+        };
+        if !allowed {
+            return Task::none();
+        }
+        self.session.update(message);
+        follow_up(self)
+    }
+
+    /// Asks the session to stop, whoever started it. Its owner cleans up.
+    fn ask_to_stop(&mut self) -> Task<Message> {
+        let host = self.host.clone();
+        let ask = async move { run::stop(&host).map(drop).map_err(|error| error.to_string()) };
+        Task::perform(ask, Message::StopAsked)
+    }
+
+    fn stop_asked(&mut self, asked: Result<(), String>) -> Task<Message> {
+        if let Err(why) = asked {
+            self.notice = Some(Notice {
+                good: false,
+                title: "The session could not be stopped.".to_owned(),
+                details: vec![why],
+            });
+        }
+        scan(&self.host)
+    }
+
     pub fn view(&self) -> Element<'_, Message> {
         view::view(self)
     }
@@ -321,18 +399,40 @@ impl App {
 
     pub fn subscription(&self) -> Subscription<Message> {
         let rescan = iced::time::every(RESCAN_EVERY).map(|_| Message::Rescan);
-        let stream = self
-            .live_source()
-            .map(|source| Subscription::run_with(source, live::Feed::start).map(Message::Live));
-        Subscription::batch(std::iter::once(rescan).chain(stream))
+        let live = self.live_source().map(|source| {
+            Subscription::run_with(source, Feed::start).map(|line| Message::Live(live::Message::Line(line)))
+        });
+        let session = self.session_source().map(|source| {
+            Subscription::run_with(source, Feed::start)
+                .map(|line| Message::Session(session::Message::Line(line)))
+        });
+        Subscription::batch(std::iter::once(rescan).chain(live).chain(session))
     }
 
     /// The stream the live view should be reading right now: its own, for
     /// as long as it is open. Leaving the view drops the stream, which stops
     /// the process behind it.
-    pub(crate) fn live_source(&self) -> Option<live::Source> {
-        let program = self.live_program.clone().filter(|_| self.screen == Screen::Live)?;
-        Some(live::Source { program, attempt: self.live_attempt })
+    pub(crate) fn live_source(&self) -> Option<Source> {
+        let program = self.program.clone().filter(|_| self.screen == Screen::Live)?;
+        Some(Source { program, arguments: vec!["live".into(), "--json".into()], attempt: self.live_attempt })
+    }
+
+    /// The `vinux run` behind this window's session, for as long as it has
+    /// one. It goes on while other pages are shown; closing the window drops
+    /// it, which stops the session.
+    pub(crate) fn session_source(&self) -> Option<Source> {
+        let program = self.program.clone().filter(|_| self.session.is_active())?;
+        Some(Source { program, arguments: self.session.arguments(), attempt: self.session.attempt })
+    }
+}
+
+impl Page {
+    const fn screen(self) -> Screen {
+        match self {
+            Self::Home => Screen::Home,
+            Self::Doctor => Screen::Report,
+            Self::Session => Screen::Session,
+        }
     }
 }
 
@@ -493,7 +593,7 @@ mod tests {
 
     #[test]
     fn before_the_first_scan_it_says_it_is_checking() {
-        let (app, _scan) = App::boot(Start::Report);
+        let (app, _scan) = App::boot(Start::Home);
         let mut ui = simulator(&app);
 
         assert!(ui.find("Checking this machine…").is_ok());
@@ -517,10 +617,10 @@ mod tests {
         let _ = app.update(Message::CopyReport);
         assert!(simulator(&app).find("Copied").is_ok());
 
-        let _ = app.update(Message::Scanned(fresh));
+        let _ = app.update(Message::Scanned(Box::new(fresh)));
         assert!(app.copied, "an identical scan keeps the acknowledgement");
 
-        let _ = app.update(Message::Scanned(scan_of(fixture::hp_vr1000_ready)));
+        let _ = app.update(Message::Scanned(Box::new(scan_of(fixture::hp_vr1000_ready))));
         assert!(!app.copied);
         assert!(simulator(&app).find("Ready").is_ok());
     }
@@ -715,7 +815,7 @@ mod tests {
     fn a_scan_arriving_during_a_review_does_not_change_what_is_reviewed() {
         let app = app_after(
             scan_of(FIXABLE),
-            [Message::ReviewFix, Message::Scanned(scan_of(fixture::hp_vr1000_ready))],
+            [Message::ReviewFix, Message::Scanned(Box::new(scan_of(fixture::hp_vr1000_ready)))],
         );
 
         assert!(simulator(&app).find("Apply 2 changes").is_ok());
@@ -825,6 +925,244 @@ mod tests {
         assert!(simulator(&app).find("3 changes undone.").is_ok());
     }
 
+    // ---- the overview and the session ------------------------------------
+
+    use crate::feed::Line;
+    use crate::session::Phase;
+    use vinux_core::fixture::FakeRuntime;
+    use vinux_core::run::Event;
+
+    fn vr(message: session::Message) -> Message {
+        Message::Session(message)
+    }
+
+    fn said(event: &Event) -> Message {
+        vr(session::Message::Line(Line::Text(run::encode(event))))
+    }
+
+    const ENDED: Message = Message::Session(session::Message::Line(Line::Ended));
+
+    /// A ready machine with a runtime that can be started, and the
+    /// environment a session needs.
+    fn runnable(tree: &Tree) -> Host {
+        fixture::hp_vr1000_ready(tree);
+        fixture::fake_runtime(tree, FakeRuntime::Works);
+        tree.host(&[ENV, &[fixture::RUNTIME_DIR]].concat())
+    }
+
+    fn runnable_scan() -> Scan {
+        let dir = tempfile::tempdir().unwrap();
+        Scan::of(&runnable(&Tree::new(dir.path())))
+    }
+
+    /// An app on the overview of a machine that can run VR, after `messages`.
+    fn home_after(messages: impl IntoIterator<Item = Message>) -> App {
+        app_after(runnable_scan(), std::iter::once(Message::Go(Page::Home)).chain(messages))
+    }
+
+    fn clicked(app: &App, label: &str) -> Vec<Message> {
+        let mut ui = window(app);
+        ui.click(label).unwrap();
+        ui.into_messages().collect()
+    }
+
+    #[test]
+    fn the_overview_names_the_headset_and_offers_to_start_vr() {
+        let app = home_after([]);
+        let mut ui = window(&app);
+
+        assert!(ui.find("HP Windows Mixed Reality Headset (VR1000)").is_ok());
+        assert!(ui.find("VR is off").is_ok());
+        assert!(ui.find("Rotation only").is_ok(), "the mode it would start in");
+        assert!(matches!(clicked(&app, "Start VR").as_slice(), [Message::Session(session::Message::Start)]));
+    }
+
+    #[test]
+    fn the_overview_leads_to_the_report_the_live_view_and_the_session() {
+        let app = home_after([]);
+
+        assert!(matches!(clicked(&app, "See the report").as_slice(), [Message::Go(Page::Doctor)]));
+        assert!(matches!(clicked(&app, "Watch the runtime").as_slice(), [Message::OpenLive]));
+        assert!(matches!(clicked(&app, "Session details").as_slice(), [Message::Go(Page::Session)]));
+        assert!(window(&app).find("Ready").is_ok(), "the doctor's verdict");
+    }
+
+    #[test]
+    fn a_machine_that_cannot_run_vr_says_why_instead_of_offering_to() {
+        let app = app_after(scan_of(fixture::hp_vr1000_fresh), [Message::Go(Page::Home)]);
+        let mut ui = window(&app);
+
+        assert!(ui.find("VR cannot start yet").is_ok());
+        assert!(ui.find("monado-service is not installed.").is_ok());
+        assert!(clicked(&app, "Start VR").is_empty());
+    }
+
+    #[test]
+    fn starting_is_refused_while_something_stands_in_the_way() {
+        let mut app = app_after(scan_of(fixture::hp_vr1000_fresh), [Message::Go(Page::Home)]);
+
+        let _ = app.update(vr(session::Message::Start));
+
+        assert_eq!((app.session.phase, &app.screen), (Phase::Idle, &Screen::Home));
+        assert_eq!(app.session_source(), None);
+    }
+
+    #[test]
+    fn without_a_headset_the_overview_says_so() {
+        let app = app_after(scan_of(|_| {}), [Message::Go(Page::Home)]);
+        let mut ui = window(&app);
+
+        assert!(ui.find("No known headset is plugged in").is_ok());
+        assert!(ui.find("No headset vinux knows is plugged in.").is_ok());
+    }
+
+    #[test]
+    fn starting_vr_opens_the_session_page_and_runs_vinux_for_it() {
+        let mut app = App { program: Some("/usr/bin/vinux".into()), ..home_after([]) };
+        assert_eq!(app.session_source(), None);
+
+        let _ = app.update(vr(session::Message::Start));
+
+        assert_eq!((app.session.phase, &app.screen), (Phase::Starting, &Screen::Session));
+        let source = app.session_source().expect("a command while the session lasts");
+        assert_eq!(source.arguments, ["run", "--json"]);
+        assert!(window(&app).find("Starting…").is_ok());
+
+        let _ = app.update(Message::Go(Page::Home));
+        assert_eq!(app.session_source(), Some(source), "the session goes on while other pages are shown");
+    }
+
+    #[test]
+    fn a_running_session_shows_what_the_runtime_writes_and_can_be_stopped() {
+        let ready = [
+            said(&Event::Log { line: "INFO [wmr] headset found".into() }),
+            said(&Event::Ready { seconds: 0.9 }),
+        ];
+        let app = home_after(std::iter::once(vr(session::Message::Start)).chain(ready));
+        let mut ui = window(&app);
+
+        assert!(ui.find("VR is running").is_ok());
+        assert!(ui.find("The runtime was ready after 0.9 s.").is_ok());
+        assert!(ui.find("INFO [wmr] headset found").is_ok());
+        assert!(ui.find("Start VR").is_err());
+        assert!(matches!(clicked(&app, "Stop VR").as_slice(), [Message::Session(session::Message::Stop)]));
+    }
+
+    #[test]
+    fn the_sidebar_says_whether_vr_is_on_from_every_page() {
+        let off = home_after([]);
+        let on = home_after([
+            vr(session::Message::Start),
+            said(&Event::Ready { seconds: 0.9 }),
+            Message::OpenLive,
+        ]);
+
+        assert!(window(&off).find("VR off").is_ok());
+        assert!(window(&on).find("VR on").is_ok());
+    }
+
+    #[test]
+    fn a_session_that_failed_says_why_keeps_its_log_and_can_be_tried_again() {
+        let failed = Event::Failed { reason: "monado-service stopped by itself before it was ready.".into() };
+        let app = home_after([
+            vr(session::Message::Start),
+            said(&Event::Log { line: "ERROR [wmr] controller did not answer".into() }),
+            said(&failed),
+            ENDED,
+        ]);
+        let mut ui = window(&app);
+
+        assert!(ui.find("The session ended").is_ok());
+        assert!(ui.find("monado-service stopped by itself before it was ready.").is_ok());
+        assert!(ui.find("ERROR [wmr] controller did not answer").is_ok());
+        assert!(matches!(clicked(&app, "Start VR").as_slice(), [Message::Session(session::Message::Start)]));
+    }
+
+    #[test]
+    fn the_session_page_lists_the_modes_and_lets_one_be_picked() {
+        let mut app = home_after([Message::Go(Page::Session)]);
+
+        assert!(
+            window(&app).find(
+                "Follows where you look, not where you walk. Steady, and what works on this headset today."
+            )
+            .is_ok()
+        );
+        assert!(
+            window(&app)
+                .find("Nothing yet. What the runtime writes appears here once a session starts.")
+                .is_ok()
+        );
+        let picked = clicked(&app, "Room scale");
+        assert!(
+            matches!(picked.as_slice(), [Message::Session(session::Message::Choose(mode))] if mode == "room-scale")
+        );
+
+        let _ = app.update(vr(session::Message::Choose("room-scale".into())));
+        let _ = app.update(vr(session::Message::Start));
+        assert_eq!(app.session_source().map(|source| source.arguments), None, "no program in a test app");
+        assert_eq!(app.session.arguments(), ["run", "--json", "--mode", "room-scale"]);
+        assert!(clicked(&app, "Rotation only").is_empty(), "the mode is fixed while a session runs");
+    }
+
+    #[test]
+    fn a_session_started_elsewhere_is_shown_and_can_be_stopped_from_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = runnable(&Tree::new(dir.path()));
+        // Its output goes nowhere: a child holding the test's own would keep the run waiting for it.
+        let mut owner = std::process::Command::new("sleep")
+            .arg("600")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        run::begin(&host, &run::plan(&host, None).unwrap(), owner.id()).unwrap();
+        let mut app = App::on(host);
+        drive(&mut app, Message::Go(Page::Session));
+        drive(&mut app, Message::Rescan);
+
+        assert!(window(&app).find("VR is running").is_ok());
+        assert!(window(&app).find("Started outside this window, in the mode Rotation only.").is_ok());
+        assert!(window(&app).find("Start VR").is_err());
+
+        drive(&mut app, vr(session::Message::Stop));
+
+        // Give up after a while instead of waiting ten minutes for the sleep.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while matches!(owner.try_wait(), Ok(None)) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let asked = owner
+            .try_wait()
+            .unwrap()
+            .and_then(|status| std::os::unix::process::ExitStatusExt::signal(&status));
+        let _ = owner.kill();
+        assert_eq!(asked, Some(15), "its owner was asked to stop");
+    }
+
+    #[test]
+    fn when_the_session_ends_the_machine_is_looked_at_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = Tree::new(dir.path());
+        let mut app = App::on(runnable(&tree));
+        drive(&mut app, Message::Rescan);
+        drive(&mut app, vr(session::Message::Start));
+        std::fs::remove_file(dir.path().join("usr/bin/monado-service")).unwrap();
+
+        drive(&mut app, ENDED);
+
+        assert_eq!(app.scan.as_ref().unwrap().blocked.as_deref(), Some("monado-service is not installed."));
+    }
+
+    #[test]
+    fn a_stop_that_could_not_be_asked_is_reported() {
+        let mut app = home_after([]);
+
+        let _ = app.update(Message::StopAsked(Err("no such process".into())));
+
+        assert_eq!(notice_title(&app), Some("The session could not be stopped."));
+    }
+
     // ---- the live view ---------------------------------------------------
 
     use vinux_core::live::{FORMAT, Hello, Record, Space, State, Status};
@@ -866,24 +1204,37 @@ mod tests {
     }
 
     #[test]
-    fn the_report_leads_to_the_live_view_and_back() {
+    fn the_sidebar_leads_to_every_page_and_marks_the_one_shown() {
         let mut app = App::showing(scan_of(fixture::hp_vr1000_ready));
+        let click = |app: &App, label: &str| {
+            let mut ui = window(app);
+            ui.click(label).unwrap();
+            ui.into_messages().collect::<Vec<Message>>()
+        };
 
-        let mut ui = simulator(&app);
-        ui.click("Live view").unwrap();
-        let clicked: Vec<Message> = ui.into_messages().collect();
-        assert!(matches!(clicked.as_slice(), [Message::OpenLive]), "{clicked:?}");
+        assert!(matches!(click(&app, "Home").as_slice(), [Message::Go(Page::Home)]));
+        assert!(matches!(click(&app, "Session").as_slice(), [Message::Go(Page::Session)]));
+        assert!(matches!(click(&app, "Live").as_slice(), [Message::OpenLive]));
+        assert!(click(&app, "Doctor").is_empty(), "the page shown is not a place to go");
 
         let _ = app.update(Message::OpenLive);
         assert_eq!(app.screen, Screen::Live);
-        let mut ui = window(&app);
-        assert!(ui.find("Live view").is_err() && ui.find("Copy report").is_err());
-        ui.click("Back to the report").unwrap();
-        let clicked: Vec<Message> = ui.into_messages().collect();
-        assert!(matches!(clicked.as_slice(), [Message::Cancel]), "{clicked:?}");
+        assert!(click(&app, "Live").is_empty());
+        assert!(matches!(click(&app, "Doctor").as_slice(), [Message::Go(Page::Doctor)]));
 
-        let _ = app.update(Message::Cancel);
+        let _ = app.update(Message::Go(Page::Doctor));
         assert_eq!(app.screen, Screen::Report);
+        assert!(window(&app).find("Copy report").is_ok());
+    }
+
+    #[test]
+    fn a_review_belongs_to_the_doctor_page() {
+        let app = app_after(scan_of(FIXABLE), [Message::ReviewFix]);
+        let mut ui = window(&app);
+
+        ui.click("Doctor").unwrap();
+
+        assert_eq!(ui.into_messages().count(), 0, "Doctor is where the review already is");
     }
 
     #[test]
@@ -1062,14 +1413,17 @@ mod tests {
     fn the_stream_is_read_only_while_the_live_view_is_open() {
         let program = PathBuf::from("/usr/bin/vinux");
         let mut app =
-            App { live_program: Some(program.clone()), ..App::showing(scan_of(fixture::hp_vr1000_ready)) };
+            App { program: Some(program.clone()), ..App::showing(scan_of(fixture::hp_vr1000_ready)) };
         assert_eq!(app.live_source(), None);
 
         let _ = app.update(Message::OpenLive);
         let first = app.live_source().expect("a stream while the view is open");
-        assert_eq!(first.program, program);
+        assert_eq!(
+            (first.program.clone(), first.arguments.clone()),
+            (program, vec!["live".into(), "--json".into()])
+        );
 
-        let _ = app.update(Message::Cancel);
+        let _ = app.update(Message::Go(Page::Home));
         assert_eq!(app.live_source(), None);
 
         let _ = app.update(Message::OpenLive);
@@ -1077,12 +1431,12 @@ mod tests {
     }
 
     #[test]
-    fn the_app_can_open_straight_into_the_live_view() {
-        let (on_the_report, _scan) = App::boot(Start::Report);
+    fn the_app_opens_on_the_overview_or_straight_into_the_live_view() {
+        let (at_home, _scan) = App::boot(Start::Home);
         let (watching, _scan) = App::boot(Start::Live);
 
-        assert_eq!(on_the_report.screen, Screen::Report);
-        assert_eq!(on_the_report.live_source(), None);
+        assert_eq!(at_home.screen, Screen::Home);
+        assert_eq!(at_home.live_source(), None);
         assert_eq!(watching.screen, Screen::Live);
         assert!(watching.live_source().is_some(), "it runs itself to get the stream");
     }
@@ -1142,6 +1496,31 @@ mod tests {
             ("live-waiting", live_after([waiting])),
             ("live-stopped", live_after([stopped, live(live::Message::Ended)])),
         ];
+
+        let running = [
+            said(&Event::Log { line: "INFO [wmr] headset found".into() }),
+            said(&Event::Ready { seconds: 0.9 }),
+        ];
+        let crashed = [
+            said(&Event::Log { line: "ERROR [wmr] controller did not answer".into() }),
+            said(&Event::Failed {
+                reason: "monado-service stopped by itself before it was ready (exit status: 1).".into(),
+            }),
+            ENDED,
+        ];
+        let start = || std::iter::once(vr(session::Message::Start));
+        let dashboard = [
+            ("home", home_after([])),
+            ("home-running", home_after(start().chain(running.clone()).chain([Message::Go(Page::Home)]))),
+            ("home-blocked", app_after(scan_of(fixture::hp_vr1000_fresh), [Message::Go(Page::Home)])),
+            ("home-no-headset", app_after(scan_of(|_| {}), [Message::Go(Page::Home)])),
+            ("session-off", home_after([Message::Go(Page::Session)])),
+            ("session-running", home_after(start().chain(running))),
+            ("session-failed", home_after(start().chain(crashed))),
+            ("doctor", app_after(scan_of(FIXABLE), [])),
+            ("review", app_after(scan_of(FIXABLE), [Message::ReviewFix, Message::IncludeOptional(true)])),
+        ];
+        let live_states = live_states.into_iter().chain(dashboard);
 
         let pages = states.into_iter().map(|(name, app)| (name, app, (980.0, 2400.0)));
         let windows = live_states.into_iter().map(|(name, app)| (name, app, WINDOW));

@@ -128,7 +128,56 @@ pub fn divider(_: &Theme) -> container::Style {
     container::Style { background: Some(BORDER.into()), ..Default::default() }
 }
 
+/// The bar down the left of the window.
+pub fn sidebar(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(BG1.into()),
+        border: Border { color: BORDER, width: 0.0, radius: 0.0.into() },
+        text_color: Some(TEXT),
+        ..Default::default()
+    }
+}
+
 // ---- buttons -------------------------------------------------------------
+
+/// A button that fills its row and only shows a background when it matters.
+fn row_button(background: Color, text_color: Color, border: Color) -> button::Style {
+    button::Style {
+        background: Some(Background::Color(background)),
+        text_color,
+        border: Border { color: border, width: 1.0, radius: 8.0.into() },
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+/// A place in the sidebar.
+pub fn place(_: &Theme, status: button::Status) -> button::Style {
+    match status {
+        button::Status::Hovered | button::Status::Pressed => row_button(BG2, TEXT, Color::TRANSPARENT),
+        button::Status::Active | button::Status::Disabled => {
+            row_button(Color::TRANSPARENT, TEXT_DIM, Color::TRANSPARENT)
+        }
+    }
+}
+
+/// The place in the sidebar whose page is shown.
+pub fn place_here(_: &Theme, _: button::Status) -> button::Style {
+    row_button(BG3, TEXT, Color::TRANSPARENT)
+}
+
+/// One of several things to pick from.
+pub fn choice(_: &Theme, status: button::Status) -> button::Style {
+    match status {
+        button::Status::Hovered | button::Status::Pressed => row_button(BG3, TEXT, with_alpha(ACCENT, 0.5)),
+        button::Status::Active | button::Status::Disabled => row_button(BG2, TEXT, Color::TRANSPARENT),
+    }
+}
+
+/// The one that is picked.
+pub fn choice_taken(_: &Theme, _: button::Status) -> button::Style {
+    row_button(with_alpha(ACCENT, 0.12), TEXT, with_alpha(ACCENT, 0.6))
+}
 
 /// The button for what the screen is there to do.
 pub fn primary(_: &Theme, status: button::Status) -> button::Style {

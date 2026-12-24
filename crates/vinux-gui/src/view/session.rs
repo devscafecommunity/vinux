@@ -1,0 +1,109 @@
+//! The session page: whether VR runs, the modes, and what the runtime writes.
+
+use iced::widget::{button, column, container, row, scrollable, space, text};
+use iced::{Alignment, Color, Fill, Font};
+use vinux_core::recipe::Mode;
+
+use super::widgets::{BOLD, El, SEMIBOLD, action, card, dim, section_title};
+use crate::app::{Message, Scan};
+use crate::session::{self, Session, Status};
+use crate::style;
+
+/// Height of the runtime's output before it scrolls.
+const LOG_HEIGHT: f32 = 320.0;
+const NO_OUTPUT: &str = "Nothing yet. What the runtime writes appears here once a session starts.";
+
+/// A status in a colour, a headline and the lines under it.
+pub struct Summary {
+    pub tint: Color,
+    pub headline: &'static str,
+    pub lines: Vec<String>,
+}
+
+/// What there is to say about VR right now.
+pub fn summary(status: &Status<'_>, session: &Session) -> Summary {
+    let (tint, headline, lines) = match status {
+        Status::Off => (style::TEXT_FAINT, "VR is off", Vec::new()),
+        Status::Blocked(why) => (style::WARN, "VR cannot start yet", vec![(*why).to_owned()]),
+        Status::Starting => (style::INFO, "Starting…", Vec::new()),
+        Status::Running => {
+            let ready =
+                session.ready_after.map(|seconds| format!("The runtime was ready after {seconds:.1} s."));
+            (style::OK, "VR is running", ready.into_iter().collect())
+        }
+        Status::RunningElsewhere(state) => (
+            style::OK,
+            "VR is running",
+            vec![format!("Started outside this window, in the mode {}.", state.mode)],
+        ),
+        Status::Stopping => (style::INFO, "Stopping…", Vec::new()),
+        Status::Failed(why) => (style::FAIL, "The session ended", vec![(*why).to_owned()]),
+    };
+    Summary { tint, headline, lines }
+}
+
+/// The one thing to do about VR: start it or stop it. Disabled while
+/// neither is possible.
+pub fn control<'a>(status: &Status<'_>) -> El<'a> {
+    let send = |message| Some(Message::Session(message));
+    if status.can_stop() {
+        return action("Stop VR", style::tool, send(session::Message::Stop));
+    }
+    action("Start VR", style::primary, status.can_start().then(|| send(session::Message::Start)).flatten())
+}
+
+/// The card that says what VR is doing, with the button to change it.
+pub fn status_card<'a>(status: &Status<'_>, session: &Session, title: Option<&'a str>) -> El<'a> {
+    let summary = summary(status, session);
+    let light = container(space().width(14).height(14)).style(style::swatch(summary.tint));
+    let title = title.map(|title| text(title).size(13).color(style::TEXT_DIM).into());
+    let lines = summary.lines.into_iter().map(|line| text(line).size(13).color(style::TEXT_DIM).into());
+    let words = column(title).push(text(summary.headline).size(22).font(BOLD)).extend(lines).spacing(5);
+
+    container(row![light, words.width(Fill), control(status)].spacing(16).align_y(Alignment::Center))
+        .padding(22)
+        .width(Fill)
+        .style(style::tinted_card(summary.tint))
+        .into()
+}
+
+fn mode_row<'a>(mode: &'a Mode, chosen: bool, changeable: bool) -> El<'a> {
+    let mark = container(space().width(10).height(10)).style(style::swatch(if chosen {
+        style::ACCENT
+    } else {
+        style::BORDER
+    }));
+    let words = column![text(&mode.name).size(14).font(SEMIBOLD), dim(&mode.description)].spacing(4);
+    let pick = Message::Session(session::Message::Choose(mode.id.clone()));
+
+    button(row![mark, words.width(Fill)].spacing(12).align_y(Alignment::Center))
+        .width(Fill)
+        .padding([12, 14])
+        .style(if chosen { style::choice_taken } else { style::choice })
+        .on_press_maybe(changeable.then_some(pick))
+        .into()
+}
+
+fn modes<'a>(scan: &'a Scan, session: &Session) -> Option<El<'a>> {
+    let chosen = session.chosen(&scan.modes)?;
+    let changeable = !session.is_active() && scan.session.is_none();
+    let rows = scan.modes.iter().map(|mode| mode_row(mode, mode.id == chosen.id, changeable));
+    Some(card(column![section_title("Mode")].extend(rows).spacing(10)))
+}
+
+fn output(session: &Session) -> El<'_> {
+    let line =
+        |line: &String| text(line.clone()).size(12).font(Font::MONOSPACE).color(style::TEXT_DIM).into();
+    let nothing = session.log.is_empty().then(|| dim(NO_OUTPUT));
+    let lines = column(session.log.iter().map(line)).push(nothing).spacing(3).width(Fill);
+    let log = scrollable(lines).height(LOG_HEIGHT).anchor_bottom();
+    card(column![section_title("Runtime output"), log].spacing(12))
+}
+
+pub fn view<'a>(scan: &'a Scan, session: &'a Session, status: &Status<'_>) -> El<'a> {
+    column![status_card(status, session, None)]
+        .push(modes(scan, session))
+        .push(output(session))
+        .spacing(16)
+        .into()
+}
