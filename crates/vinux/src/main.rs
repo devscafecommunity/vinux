@@ -7,6 +7,7 @@ mod fix;
 mod live;
 mod output;
 mod run;
+mod wayvr;
 
 use std::io::IsTerminal;
 use std::process::ExitCode;
@@ -99,6 +100,16 @@ enum Command {
     },
     /// Stop the session `vinux run` or the app started.
     Stop,
+    /// Open WayVR with the layout you locked in, on top of the VR session
+    /// that is running.
+    ///
+    /// WayVR itself is not installed by vinux; put a release AppImage in
+    /// ~/Applications and lock a layout in it once, with it open.
+    Wayvr {
+        /// Close WayVR instead of opening it.
+        #[arg(long)]
+        close: bool,
+    },
     /// Serves one request with administrator rights. Started by `fix` and
     /// `revert`; not meant to be run by hand.
     #[command(hide = true)]
@@ -115,6 +126,8 @@ fn main() -> ExitCode {
         Some(Command::Live { json, verbose, window: false }) => live::live(live::Options { json, verbose }),
         Some(Command::Run { mode, json }) => run::run(&run::Options { mode, json }),
         Some(Command::Stop) => run::stop(),
+        Some(Command::Wayvr { close: false }) => wayvr::open(),
+        Some(Command::Wayvr { close: true }) => wayvr::close(),
         Some(Command::Privileged { request }) => fix::privileged(&request),
     }
 }

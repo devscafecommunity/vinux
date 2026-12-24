@@ -89,7 +89,7 @@ pub fn run(options: &Options) -> ExitCode {
 }
 
 /// A flag that turns true when the process is asked to stop.
-fn stop_signals() -> std::io::Result<Arc<AtomicBool>> {
+pub(crate) fn stop_signals() -> std::io::Result<Arc<AtomicBool>> {
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
     let flag = Arc::new(AtomicBool::new(false));
     for signal in [SIGINT, SIGTERM, SIGHUP] {
