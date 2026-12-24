@@ -15,7 +15,7 @@ pub use angles::yaw_pitch_roll;
 pub use monitor::{Event, Monitor, What};
 pub use stream::{DecodeError, FORMAT, decode, encode};
 pub use text::{Printer, signed};
-pub use watch::{CHOSEN_ENV, Choice, RUNTIME_ENV, choose, manifest, missing_environment};
+pub use watch::{CHOSEN_ENV, Choice, RUNTIME_ENV, choose, libmonado, manifest, missing_environment};
 
 use serde::{Deserialize, Serialize};
 
