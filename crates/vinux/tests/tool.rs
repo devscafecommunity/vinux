@@ -35,7 +35,7 @@ fn machine(tools: Option<&str>, headset: bool) -> tempfile::TempDir {
     if let Some(tools) = tools {
         tree.file("/home/vr/.config/vinux/tools.toml", tools);
     }
-    tree.executable(TUNER, "#!/bin/sh\necho \"$@\" > \"$0.ran\"\n");
+    tree.executable(TUNER, "#!/bin/sh\necho \"$@\" > \"$0.tmp\" && mv \"$0.tmp\" \"$0.ran\"\n");
     dir
 }
 

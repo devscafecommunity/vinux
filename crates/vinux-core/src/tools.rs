@@ -267,7 +267,10 @@ mod tests {
     fn opening_a_tool_starts_its_program_with_its_arguments() {
         let dir = tempfile::tempdir().unwrap();
         let tree = Tree::new(dir.path());
-        tree.executable("/home/vr/wmr-vr-tuner/start-preview.sh", "#!/bin/sh\necho \"$@\" > \"$0.ran\"\n");
+        tree.executable(
+            "/home/vr/wmr-vr-tuner/start-preview.sh",
+            "#!/bin/sh\necho \"$@\" > \"$0.tmp\" && mv \"$0.tmp\" \"$0.ran\"\n",
+        );
         let tools = Tools::parse("tools.toml", TUNER);
 
         open(&tree.host(ENV), tools.get("wmr-tuner").unwrap()).unwrap();

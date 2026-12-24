@@ -1370,7 +1370,7 @@ mod tests {
     fn with_tuner(tree: &Tree) {
         fixture::hp_vr1000_ready(tree);
         tree.file("/home/vr/.config/vinux/tools.toml", TOOLS);
-        tree.executable(TUNER, "#!/bin/sh\necho \"$@\" > \"$0.ran\"\n");
+        tree.executable(TUNER, "#!/bin/sh\necho \"$@\" > \"$0.tmp\" && mv \"$0.tmp\" \"$0.ran\"\n");
     }
 
     #[test]
