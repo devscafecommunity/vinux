@@ -16,6 +16,7 @@ pub mod recipe;
 pub mod render;
 pub mod run;
 pub mod system;
+pub mod tools;
 pub mod usb;
 pub mod wayvr;
 
