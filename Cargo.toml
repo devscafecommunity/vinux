@@ -1,0 +1,39 @@
+[workspace]
+resolver = "3"
+members = ["crates/vinux-core", "crates/vinux-gui", "crates/vinux-xr", "crates/vinux"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/devscafecommunity/vinux"
+
+[workspace.dependencies]
+vinux-core = { path = "crates/vinux-core" }
+vinux-xr = { path = "crates/vinux-xr" }
+openxr = { version = "0.23", default-features = false, features = ["loaded"] }
+libloading = "0.8"
+vinux-gui = { path = "crates/vinux-gui" }
+serde = { version = "1", features = ["derive"] }
+# float_roundtrip: a recording read back is exactly what was written.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+toml = "1"
+thiserror = "2"
+rustix = { version = "1", features = ["event", "fs", "process"] }
+clap = { version = "4", features = ["derive"] }
+iced = { version = "0.14", features = ["tokio", "canvas"] }
+iced_test = "0.14"
+tempfile = "3"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

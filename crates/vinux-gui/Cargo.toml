@@ -1,0 +1,21 @@
+[package]
+name = "vinux-gui"
+description = "The vinux desktop app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+vinux-core.workspace = true
+vinux-xr.workspace = true
+iced.workspace = true
+rustix.workspace = true
+
+[dev-dependencies]
+vinux-core = { workspace = true, features = ["fixture"] }
+iced_test.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

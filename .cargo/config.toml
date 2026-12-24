@@ -1,0 +1,5 @@
+# GUI tests draw with the software renderer. They then need no GPU, and they
+# stay clear of a crash in the Vulkan loader when many test threads create a
+# device at once. `ICED_TEST_BACKEND=wgpu cargo test` puts the GPU back.
+[env]
+ICED_TEST_BACKEND = "tiny-skia"
