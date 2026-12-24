@@ -161,6 +161,16 @@ is up and selected. WayVR just needs that, an installed release and a layout the
 `vinux wayvr` opens it on top of whatever VR session is running and `vinux-gui`'s session page runs that
 command through the same feed as the VR session and the live view.
 
+## Recentring
+
+`vinux_xr::recenter` is the one place outside `raw.rs` that talks to something other than OpenXR: Monado
+ships `libmonado`, a small management library with its own C ABI (`mnd_root_create`, `mnd_root_recenter_local_spaces`,
+`mnd_root_destroy`), loaded with `libloading` rather than linked, since not every runtime has it and nothing
+should fail to build without one installed. `vinux_core::live::libmonado` finds it the same way the OpenXR
+loader finds `library_path`: next to the manifest, unless the path is bare, in which case the dynamic linker
+is left to find it. The result-code mapping lives in two small pure functions (`created_ok`, `interpret`) so
+it is unit-tested without ever touching a real library; the FFI call itself is not.
+
 ## Live
 
 ```

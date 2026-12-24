@@ -54,6 +54,7 @@ vinux                    # open the app: overview, doctor, live view and session
 vinux run                # start a VR session and stay with it; Ctrl+C stops it
 vinux run --mode room-scale   # in another of the headset's modes
 vinux stop               # stop the session, from anywhere
+vinux recenter           # move the view to where the headset is now
 vinux wayvr              # open WayVR on top of the session that is running
 vinux wayvr --close      # close it, from anywhere
 vinux doctor             # the same report in the terminal
@@ -114,6 +115,13 @@ used to:
 
 vinux never fetches WayVR itself. Put a release AppImage in `~/Applications`, open it once, lay your windows
 out, lock the layout, and close it; from then on `vinux wayvr` carries that layout over every time.
+
+### Recentring
+
+Taking the headset off and putting it back on, or lying down, can leave the view turned away from where it
+should be: `vinux recenter`, or **Recentre** on the session page, moves the runtime's view back to wherever
+the headset is facing right now. It needs Monado's own `libmonado`, next to whatever runtime is running;
+runtimes without it, or without a VR session already up, say why they could not.
 
 ### What fix changes
 
