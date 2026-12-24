@@ -15,7 +15,7 @@ WiVRn. It sits on top of them and knows what each headset needs from them.
 
 ## Status
 
-Early. Today vinux has four tools, in a terminal and in one app:
+Early. Today vinux has five tools, in a terminal and in one app:
 
 - The **doctor** detects the headset that is plugged in, checks everything its recipe asks for and tells you
   what is wrong. It is read-only.
@@ -26,8 +26,11 @@ Early. Today vinux has four tools, in a terminal and in one app:
   view of the room, and logs what goes wrong: tracking lost, a device that jumps. It is read-only too.
 - **Run** starts a VR session: the runtime, in the mode you pick for the headset, selected as the OpenXR
   runtime for as long as it runs. Stopping puts everything back.
+- **WayVR** carries the desktop's windows into the headset, once there is a VR session to put them in.
+  vinux does not install it (that means trusting a binary off the network, which is for you to decide); it
+  notices it, carries over the layout you locked in, opens it and closes it.
 
-Windows inside VR, games and calibration come next. See the [roadmap](docs/roadmap.md).
+Games and calibration come next. See the [roadmap](docs/roadmap.md).
 
 | Headset | Runtime | Recipe |
 | --- | --- | --- |
@@ -51,6 +54,8 @@ vinux                    # open the app: overview, doctor, live view and session
 vinux run                # start a VR session and stay with it; Ctrl+C stops it
 vinux run --mode room-scale   # in another of the headset's modes
 vinux stop               # stop the session, from anywhere
+vinux wayvr              # open WayVR on top of the session that is running
+vinux wayvr --close      # close it, from anywhere
 vinux doctor             # the same report in the terminal
 vinux doctor --json      # for scripts
 vinux fix                # show what vinux would change, then ask before changing it
@@ -93,6 +98,22 @@ Envision started, say), or for a runtime other than Monado.
 
 `vinux run` exits with 0 when the session was stopped, 1 when it could not start or ended by itself, and 3
 when no known headset is plugged in.
+
+### Windows in VR
+
+`vinux wayvr`, or **Open WayVR** on the session page, puts the desktop's windows into the headset with
+[WayVR](https://github.com/olekolek1000/wayvr-dashboard). It does three things a README full of manual steps
+used to:
+
+- carries the layout you locked in WayVR once (`headlock.json5`) into the file it reads when it starts, so
+  every session opens the same way;
+- refuses with the reason when it cannot open: WayVR is not installed, there is no locked layout yet, or
+  there is no VR session running to put windows into;
+- tracks it like a session, so `--close` (or the button) closes it from anywhere, and one that died without
+  cleaning up is found by the next command.
+
+vinux never fetches WayVR itself. Put a release AppImage in `~/Applications`, open it once, lay your windows
+out, lock the layout, and close it; from then on `vinux wayvr` carries that layout over every time.
 
 ### What fix changes
 

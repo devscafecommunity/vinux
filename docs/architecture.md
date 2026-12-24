@@ -4,10 +4,10 @@ vinux is a Cargo workspace with four crates:
 
 | Crate | What it is |
 | --- | --- |
-| `vinux-core` | Recipes, host probes, the doctor, fix, sessions and the live stream. No UI, no C. |
+| `vinux-core` | Recipes, host probes, the doctor, fix, sessions, WayVR and the live stream. No UI, no C. |
 | `vinux-xr` | Reads the live stream from a running OpenXR runtime. The only crate with `unsafe` code. |
 | `vinux-gui` | The desktop app (iced): an overview, the doctor's report with fixes, the live view and the session. |
-| `vinux` | The `vinux` binary: opens the app, or runs `doctor`, `fix`, `revert`, `run`, `stop` and `live` in the terminal. |
+| `vinux` | The `vinux` binary: opens the app, or runs `doctor`, `fix`, `revert`, `run`, `stop`, `wayvr` and `live` in the terminal. |
 
 Recipes live in [`devices/`](../devices), one TOML file per headset, and are compiled into `vinux-core` by
 its build script. Adding a headset does not touch Rust.
@@ -144,6 +144,23 @@ same way the live view runs `vinux live --json` (`feed.rs`). Closing the window 
 so the session ends cleanly with it. A session started in a terminal shows up in the app through the
 record, and can be stopped from there.
 
+## Windows in VR
+
+`vinux_core::wayvr` is small next to `run`, because a VR session has already done the hard part: a runtime
+is up and selected. WayVR just needs that, an installed release and a layout the user locked in:
+
+- `locate` finds the newest release in `~/Applications`, going by the version in its name (`v26.8.0`, read
+  numerically, so `v9` does not look newer than `v26`).
+- `check` reads the same gate-table shape as `run::plan`: not installed, no locked layout
+  (`~/.config/wayvr/headlock.json5`), no VR session running, most telling reason first.
+- `prepare` copies that locked layout into the file WayVR reads when it starts
+  (`conf.d/zz-saved-state.json5`), so every session opens the same way.
+- It is tracked exactly like a VR session (a record under `$XDG_STATE_HOME`, `Host::process_alive` shared
+  with `run::state`), so `vinux wayvr --close` and an abandoned WayVR both work the same way.
+
+`vinux wayvr` opens it on top of whatever VR session is running and `vinux-gui`'s session page runs that
+command through the same feed as the VR session and the live view.
+
 ## Live
 
 ```
@@ -211,6 +228,7 @@ and how `VINUX_SYSROOT` lets you try vinux without a headset. A few things diffe
 ## Testing
 
 - `vinux-core`: unit tests per module against fixture trees.
+- `wayvr`: like `run`, against fixture trees; the real AppImage is never started in a test.
 - `vinux-xr`: what a located space means, as pure functions. Connecting needs a runtime and is not tested
   automatically.
 - `vinux`: the real binary run against fixture trees, checking output, exit codes and the files it leaves.

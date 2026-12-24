@@ -8,8 +8,8 @@ Each step is one pull request. Steps without a mark do not exist yet.
 | done | **Fix** | `vinux fix`, `vinux revert` and the same in the app: udev rules, a file capability for the runtime and kernel module parameters, reviewed before they are applied, recorded in a journal and undone on request. |
 | done | **Live** | `vinux live` and the app's live view: where the runtime says every device is, 30 times a second, in a 3D view of the room, with a log of tracking losses and jumps. Sessions can be recorded and played back. |
 | done | **Run** | `vinux run`, `vinux stop` and **Start VR** in the app: the runtime started in one of the headset's modes and selected as the OpenXR runtime while it runs. The app became a dashboard: overview, doctor, live view, session. |
-| next | **Windows in VR** | Install, configure and start WayVR from the app, so the desktop is there inside the headset. |
-| | **Games** | List the VR games in the Steam library and start them with the OpenVR bridge (xrizer) set up. |
+| done | **Windows in VR** | `vinux wayvr` and the session page's WayVR card carry over the layout locked into WayVR once and open and close it on top of a VR session. Installing it is left to the user: that is trusting a binary off the network. |
+| next | **Games** | List the VR games in the Steam library and start them with the OpenVR bridge (xrizer) set up. |
 | | **Deeper diagnosis** | Is the headset's display connected and seen as a headset? Is the USB link dropping (`error -71` in the kernel log)? Are the controllers paired? |
 | | **More headsets** | The rest of the WMR family first, since Monado's driver already lists their USB ids. Then Rift, Vive and Index, PSVR, and standalone headsets over WiVRn. |
 | | **Runtime patches** | Recipes can carry patches for the runtime, such as the WMR controller fixes that made the VR1000 usable, and vinux builds a runtime with them. Upstream what can be upstreamed. |
@@ -28,6 +28,15 @@ Each step is one pull request. Steps without a mark do not exist yet.
   `usbcore.autosuspend` that means USB devices connected before then keep the old default until they are
   replugged; the headset's own devices are covered by the udev rules either way. A parameter that must be
   on the command line cannot be a `kernel-param` fix today.
+
+## What windows in VR leaves for later
+
+- **Installing WayVR.** vinux notices a release in `~/Applications`; it does not fetch one. Fetching and
+  verifying a binary release is its own piece of work, and trusting one is a decision for the user, not a
+  default `vinux fix` would make.
+- **Locking the layout from vinux.** The layout is locked in WayVR itself, with the headset on; vinux only
+  carries over what is already there.
+- **Other window managers.** WayVR is the one in the ritual this toolkit started from.
 
 ## What run leaves for later
 
