@@ -94,6 +94,28 @@ impl Host {
         self.xdg_dir("XDG_DATA_HOME", ".local/share")
     }
 
+    /// Where programs keep state that should survive a restart.
+    pub fn state_home(&self) -> Option<PathBuf> {
+        self.xdg_dir("XDG_STATE_HOME", ".local/state")
+    }
+
+    /// Where programs put their sockets for as long as the user is logged in.
+    pub fn runtime_dir(&self) -> Option<PathBuf> {
+        self.env("XDG_RUNTIME_DIR").map(PathBuf::from)
+    }
+
+    /// Where a symlink points, exactly as it is written.
+    pub fn link_target(&self, logical: impl AsRef<Path>) -> Option<PathBuf> {
+        std::fs::read_link(self.resolve(logical)).ok()
+    }
+
+    /// Ids of the running processes called `name`.
+    pub fn processes_named(&self, name: &str) -> Vec<u32> {
+        let ids = self.list("/proc").into_iter().filter_map(|entry| entry.parse::<u32>().ok());
+        ids.filter(|id| self.read(format!("/proc/{id}/comm")).is_some_and(|comm| comm.trim() == name))
+            .collect()
+    }
+
     fn xdg_dir(&self, var: &str, home_fallback: &str) -> Option<PathBuf> {
         self.env(var).map(PathBuf::from).or_else(|| Some(self.home()?.join(home_fallback)))
     }
@@ -225,6 +247,17 @@ impl Host {
             std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755))?;
         }
         self.write_file(logical, contents)
+    }
+
+    /// Creates or replaces a symlink that points at `target`, which is written
+    /// into it as given, creating its directory if needed.
+    pub fn write_link(&self, logical: impl AsRef<Path>, target: impl AsRef<Path>) -> io::Result<()> {
+        let path = self.resolve(logical);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        ignore_missing(std::fs::remove_file(&path))?;
+        std::os::unix::fs::symlink(target, path)
     }
 
     pub fn remove_file(&self, logical: impl AsRef<Path>) -> io::Result<()> {

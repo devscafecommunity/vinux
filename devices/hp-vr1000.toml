@@ -97,6 +97,20 @@ title = "Basalt is installed for positional tracking"
 why = "Monado tracks this headset's position with Basalt, using the headset's own cameras. Without it the headset only tracks rotation (3DoF)."
 fix = "Install Basalt for Monado (AUR: `basalt-monado-git`) or let Envision build it. Monado loads it at start; set VIT_SYSTEM_LIBRARY_PATH if it lives outside the library path."
 
+# --- Ways to run it ---------------------------------------------------------
+# The first mode is the default. `WMR_SLAM` is read by Monado's WMR driver.
+
+[[mode]]
+id = "rotation-only"
+name = "Rotation only"
+description = "Follows where you look, not where you walk. Steady, and what works on this headset today."
+env = { WMR_SLAM = "0" }
+
+[[mode]]
+id = "room-scale"
+name = "Room scale"
+description = "Follows you through the room with the headset's cameras and Basalt. The world can drift or orbit until tracking locks."
+
 # --- Things that go wrong even when every check passes -------------------
 
 [[known_issue]]

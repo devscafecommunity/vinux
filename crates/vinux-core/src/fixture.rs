@@ -49,6 +49,13 @@ impl Tree {
         self
     }
 
+    /// A program: a file that may be run.
+    pub fn executable(&self, logical: &str, contents: &str) -> &Self {
+        self.file(logical, contents);
+        fs::set_permissions(self.at(logical), fs::Permissions::from_mode(0o755)).expect("chmod program");
+        self
+    }
+
     pub fn symlink(&self, logical: &str, target: &str) -> &Self {
         let path = self.at(logical);
         fs::create_dir_all(path.parent().expect("link has a parent")).expect("create parent");
@@ -106,7 +113,8 @@ pub const ENV: &[(&str, &str)] = &[
 ];
 
 /// `security.capability` of a binary with `cap_sys_nice=eip`.
-const CAP_SYS_NICE_EIP: [u8; 20] = [0x01, 0, 0, 0x02, 0, 0, 0x80, 0, 0, 0, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+pub const CAP_SYS_NICE_EIP: [u8; 20] =
+    [0x01, 0, 0, 0x02, 0, 0, 0x80, 0, 0, 0, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
 /// The four USB devices of an HP VR1000. `tuned` is the state its recipe asks
 /// for: awake, accessible, sensors on a USB 3 port.
@@ -174,6 +182,43 @@ pub fn hp_vr1000_fresh(tree: &Tree) {
 pub fn hp_vr1000_unconfigured(tree: &Tree) {
     hp_vr1000_fresh(tree);
     tree.file("/usr/bin/monado-service", "");
+}
+
+/// The runtime directory of the user on a machine [`fake_runtime`] ran on.
+pub const RUNTIME_DIR: (&str, &str) = ("XDG_RUNTIME_DIR", "/run/user/1000");
+
+/// What the stand-in for `monado-service` does when it is started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FakeRuntime {
+    /// Says how it was started, opens its socket and runs until told to stop.
+    Works,
+    /// Complains and gives up before it is ready, as Monado does when a
+    /// controller fails to initialise.
+    Crashes,
+}
+
+const RUNTIME_THAT_WORKS: &str = r#"#!/bin/sh
+echo "fake runtime: WMR_SLAM=${WMR_SLAM:-unset}"
+socket="$XDG_RUNTIME_DIR/monado_comp_ipc"
+trap 'rm -f "$socket"; echo "fake runtime: bye"; exit 0' TERM INT
+: > "$socket"
+while :; do sleep 0.05; done
+"#;
+
+const RUNTIME_THAT_CRASHES: &str = r#"#!/bin/sh
+echo "ERROR [wmr] controller did not answer" >&2
+exit 1
+"#;
+
+/// Replaces `monado-service` on a machine with a shell script, so sessions
+/// can be started for real without a runtime or a headset. Use it with
+/// [`RUNTIME_DIR`] in the environment.
+pub fn fake_runtime(tree: &Tree, behaviour: FakeRuntime) {
+    let script = match behaviour {
+        FakeRuntime::Works => RUNTIME_THAT_WORKS,
+        FakeRuntime::Crashes => RUNTIME_THAT_CRASHES,
+    };
+    tree.executable("/usr/bin/monado-service", script).file(&format!("{}/.keep", RUNTIME_DIR.1), "");
 }
 
 /// Seconds the demo session lasts. It ends where it began, so it can loop.

@@ -4,7 +4,7 @@
 //! the machine for it to work. The doctor verifies those requirements today;
 //! later steps apply and revert them from the same data.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -40,6 +40,23 @@ pub struct Recipe {
     pub requirements: Vec<Requirement>,
     #[serde(default, rename = "known_issue")]
     pub known_issues: Vec<KnownIssue>,
+    /// Ways to run the headset, the default first. A recipe without any runs
+    /// the runtime as it comes.
+    #[serde(default, rename = "mode")]
+    pub modes: Vec<Mode>,
+}
+
+/// One way to run a headset: a name for a set of environment variables the
+/// runtime is started with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mode {
+    pub id: String,
+    pub name: String,
+    /// What the user gets and gives up, in a sentence or two.
+    pub description: String,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
 }
 
 /// One USB device the headset exposes.
@@ -146,6 +163,8 @@ pub enum RecipeError {
     DuplicateRequirement { file: String, id: String },
     #[error("{file}: requirement `{id}` asks for `{capability}`, which is not a Linux capability")]
     UnknownCapability { file: String, id: String, capability: String },
+    #[error("{file}: mode `{mode}`: {problem}")]
+    BadMode { file: String, mode: String, problem: String },
 }
 
 /// Every recipe vinux knows on this machine.
@@ -165,7 +184,7 @@ struct Header {
 type Rule = fn(&str, &Recipe) -> Option<RecipeError>;
 
 /// Checks a parsed recipe must pass before it enters the catalog.
-const RULES: &[Rule] = &[file_name_id, detectable, unique_requirement_ids, known_capabilities];
+const RULES: &[Rule] = &[file_name_id, detectable, unique_requirement_ids, known_capabilities, sound_modes];
 
 /// Whether `id` is safe to build file names and udev labels from.
 pub fn is_valid_id(id: &str) -> bool {
@@ -197,6 +216,45 @@ fn known_capabilities(file: &str, recipe: &Recipe) -> Option<RecipeError> {
             capability: capability.clone(),
         })
     })
+}
+
+/// Whether `name` can name an environment variable: `WMR_SLAM`, not `a=b`.
+fn is_variable_name(name: &str) -> bool {
+    let allowed = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_';
+    name.starts_with(|c: char| c.is_ascii_uppercase()) && name.chars().all(allowed)
+}
+
+/// Variables that decide what gets loaded into the runtime. A mode tunes the
+/// runtime; it does not get to replace its code.
+const FORBIDDEN_VARIABLES: &[&str] = &["PATH", "HOME", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT"];
+
+/// What can be wrong with one mode, each as a sentence about it.
+const MODE_RULES: &[fn(&Mode) -> Option<String>] = &[
+    |mode| (!is_valid_id(&mode.id)).then(|| "its id must be lowercase letters, digits and dashes".to_owned()),
+    |mode| {
+        let unusable =
+            |name: &&String| !is_variable_name(name) || FORBIDDEN_VARIABLES.contains(&name.as_str());
+        mode.env.keys().find(unusable).map(|name| format!("it may not set the variable `{name}`"))
+    },
+    |mode| {
+        let multiline = mode.env.iter().find(|(_, value)| value.contains(['\0', '\n']));
+        multiline.map(|(name, _)| format!("it gives `{name}` a value that is not one line"))
+    },
+];
+
+fn sound_modes(file: &str, recipe: &Recipe) -> Option<RecipeError> {
+    let bad = |mode: &Mode, problem: String| RecipeError::BadMode {
+        file: file.to_owned(),
+        mode: mode.id.clone(),
+        problem,
+    };
+    let mut seen = BTreeSet::new();
+    let repeated = recipe.modes.iter().find(|mode| !seen.insert(mode.id.as_str()));
+    let broken = recipe
+        .modes
+        .iter()
+        .find_map(|mode| MODE_RULES.iter().find_map(|rule| rule(mode)).map(|problem| bad(mode, problem)));
+    broken.or_else(|| repeated.map(|mode| bad(mode, "its id is used more than once".to_owned())))
 }
 
 impl Recipe {
@@ -410,6 +468,70 @@ mod tests {
             error,
             "test.toml: requirement `caps` asks for `cap_telepathy`, which is not a Linux capability"
         );
+    }
+
+    const MODES: &str = r#"
+        [[mode]]
+        id = "rotation-only"
+        name = "Rotation only"
+        description = "Follows where you look."
+        env = { WMR_SLAM = "0" }
+
+        [[mode]]
+        id = "room-scale"
+        name = "Room scale"
+        description = "Follows you through the room."
+    "#;
+
+    #[test]
+    fn modes_name_the_environment_a_headset_can_be_run_with() {
+        let recipe = Recipe::parse("test.toml", &format!("{MINIMAL}{MODES}")).unwrap();
+
+        let ids: Vec<&str> = recipe.modes.iter().map(|mode| mode.id.as_str()).collect();
+        assert_eq!(ids, ["rotation-only", "room-scale"]);
+        assert_eq!(recipe.modes[0].env.get("WMR_SLAM").map(String::as_str), Some("0"));
+        assert!(recipe.modes[1].env.is_empty());
+        assert!(Recipe::parse("test.toml", MINIMAL).unwrap().modes.is_empty());
+    }
+
+    #[test]
+    fn the_builtin_vr1000_can_run_rotation_only_or_room_scale() {
+        let catalog = Catalog::builtin();
+        let modes = &catalog.get("hp-vr1000").unwrap().modes;
+
+        assert_eq!(modes[0].id, "rotation-only", "the mode that works comes first");
+        assert_eq!(modes[0].env.get("WMR_SLAM").map(String::as_str), Some("0"));
+        assert_eq!(modes[1].id, "room-scale");
+    }
+
+    #[test]
+    fn rejects_modes_that_could_not_be_told_apart_or_run() {
+        let cases = [
+            (
+                MODES.replace("room-scale", "rotation-only"),
+                "mode `rotation-only`: its id is used more than once",
+            ),
+            (
+                MODES.replace("room-scale", "Room Scale"),
+                "mode `Room Scale`: its id must be lowercase letters, digits and dashes",
+            ),
+            (
+                MODES.replace("WMR_SLAM = ", "\"wmr slam\" = "),
+                "mode `rotation-only`: it may not set the variable `wmr slam`",
+            ),
+            (
+                MODES.replace("WMR_SLAM", "LD_PRELOAD"),
+                "mode `rotation-only`: it may not set the variable `LD_PRELOAD`",
+            ),
+            (
+                MODES.replace("\"0\"", "\"0\\nX=1\""),
+                "mode `rotation-only`: it gives `WMR_SLAM` a value that is not one line",
+            ),
+        ];
+
+        for (modes, problem) in cases {
+            assert_eq!(error_for(&format!("{MINIMAL}{modes}")), format!("test.toml: {problem}"));
+        }
     }
 
     #[test]

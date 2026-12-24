@@ -14,6 +14,7 @@ pub mod host;
 pub mod live;
 pub mod recipe;
 pub mod render;
+pub mod run;
 pub mod system;
 pub mod usb;
 
