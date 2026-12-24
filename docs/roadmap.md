@@ -9,6 +9,7 @@ Each step is one pull request. Steps without a mark do not exist yet.
 | done | **Live** | `vinux live` and the app's live view: where the runtime says every device is, 30 times a second, in a 3D view of the room, with a log of tracking losses and jumps. Sessions can be recorded and played back. |
 | done | **Run** | `vinux run`, `vinux stop` and **Start VR** in the app: the runtime started in one of the headset's modes and selected as the OpenXR runtime while it runs. The app became a dashboard: overview, doctor, live view, session. |
 | done | **Windows in VR** | `vinux wayvr` and the session page's WayVR card carry over the layout locked into WayVR once and open and close it on top of a VR session. Installing it is left to the user: that is trusting a binary off the network. |
+| done | **Recentring** | `vinux recenter` and the session page's Recentre button move the runtime's view to the headset's current position, through Monado's `libmonado`. |
 | next | **Games** | List the VR games in the Steam library and start them with the OpenVR bridge (xrizer) set up. |
 | | **Deeper diagnosis** | Is the headset's display connected and seen as a headset? Is the USB link dropping (`error -71` in the kernel log)? Are the controllers paired? |
 | | **More headsets** | The rest of the WMR family first, since Monado's driver already lists their USB ids. Then Rift, Vive and Index, PSVR, and standalone headsets over WiVRn. |

@@ -60,8 +60,13 @@ pub fn status_card<'a>(status: &Status<'_>, session: &Session, title: Option<&'a
     let title = title.map(|title| text(title).size(13).color(style::TEXT_DIM).into());
     let lines = summary.lines.into_iter().map(|line| text(line).size(13).color(style::TEXT_DIM).into());
     let words = column(title).push(text(summary.headline).size(22).font(BOLD)).extend(lines).spacing(5);
+    let buttons: El<'a> = if status.can_recenter() {
+        row![action("Recentre", style::tool, Some(Message::Recenter)), control(status)].spacing(10).into()
+    } else {
+        control(status)
+    };
 
-    container(row![light, words.width(Fill), control(status)].spacing(16).align_y(Alignment::Center))
+    container(row![light, words.width(Fill), buttons].spacing(16).align_y(Alignment::Center))
         .padding(22)
         .width(Fill)
         .style(style::tinted_card(summary.tint))

@@ -111,6 +111,29 @@ fn lost<E>(_: E) -> Error {
     Error::Lost(WENT_AWAY.to_owned())
 }
 
+/// Moves the runtime's local spaces to where the headset is right now, the
+/// way SteamVR's or Oculus's own recenter does. Needs `libmonado`, next to
+/// whatever runtime is running: see [`vinux_core::live::libmonado`].
+pub fn recenter(library: &std::path::Path) -> Result<(), Error> {
+    raw::recenter(library).map_err(recenter_error)
+}
+
+/// What a `raw::RecenterError` means for this crate's own [`Error`].
+fn recenter_error(error: raw::RecenterError) -> Error {
+    match error {
+        raw::RecenterError::NoLibrary(detail) => {
+            Error::Unsupported(format!("Recentring needs libmonado, Monado's own library: {detail}"))
+        }
+        raw::RecenterError::NotConnected => Error::NotRunning(NOT_RUNNING.to_owned()),
+        raw::RecenterError::Unsupported => {
+            Error::Unsupported("This runtime has no recentring for the devices it is driving.".to_owned())
+        }
+        raw::RecenterError::Refused(code) => {
+            Error::Lost(format!("The runtime refused to recentre ({code})."))
+        }
+    }
+}
+
 impl Observer {
     /// Connects to the runtime the OpenXR loader finds: the one named by
     /// `XR_RUNTIME_JSON`, or else the selected one.
@@ -240,6 +263,18 @@ mod tests {
 
     fn controller() -> Watched {
         Watched { id: 7, name: "Left controller".into(), serial: "A85C".into(), space: None }
+    }
+
+    #[test]
+    fn each_recenter_error_becomes_its_own_kind_of_the_crates_error() {
+        assert!(matches!(recenter_error(raw::RecenterError::NoLibrary("x".into())), Error::Unsupported(_)));
+        assert_eq!(
+            recenter_error(raw::RecenterError::NotConnected),
+            Error::NotRunning(NOT_RUNNING.to_owned())
+        );
+        assert!(matches!(recenter_error(raw::RecenterError::Unsupported), Error::Unsupported(_)));
+        let refused = recenter_error(raw::RecenterError::Refused(-7));
+        assert!(matches!(&refused, Error::Lost(message) if message.contains("-7")), "{refused:?}");
     }
 
     fn pose() -> xr::Posef {

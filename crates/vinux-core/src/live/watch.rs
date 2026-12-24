@@ -77,6 +77,39 @@ pub fn manifest(host: &Host) -> Option<PathBuf> {
     system::selected_openxr_manifest(host).or_else(|| installed.into_iter().find(|path| host.is_file(path)))
 }
 
+/// The manifest's declared `MND_libmonado_path`, for the few runtimes
+/// (Monado) that ship a management library next to their OpenXR one.
+#[derive(serde::Deserialize)]
+struct LibmonadoManifest {
+    runtime: LibmonadoEntry,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct LibmonadoEntry {
+    #[serde(rename = "MND_libmonado_path")]
+    libmonado_path: Option<PathBuf>,
+}
+
+/// Where to load libmonado from, to recenter the runtime's local spaces: next
+/// to the manifest `vinux live` would watch, read the same way as the
+/// OpenXR loader reads `library_path`. A bare file name, or no manifest at
+/// all, is left for the dynamic linker's own search path.
+pub fn libmonado(host: &Host) -> PathBuf {
+    const FALLBACK: &str = "libmonado.so";
+    let found = || -> Option<PathBuf> {
+        let manifest_path = manifest(host)?;
+        let text = host.read(&manifest_path)?;
+        let parsed: LibmonadoManifest = serde_json::from_str(&text).ok()?;
+        let library = parsed.runtime.libmonado_path?;
+        if library.components().count() == 1 {
+            return Some(library);
+        }
+        let real_manifest = host.canonical(&manifest_path)?;
+        Some(real_manifest.with_file_name("").join(library))
+    };
+    found().unwrap_or_else(|| FALLBACK.into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,5 +253,40 @@ mod tests {
         tree.file("/usr/share/openxr/1/steamxr_linux64.json", "{}");
 
         assert_eq!(manifest(&tree.host(ENV)), None);
+    }
+
+    #[test]
+    fn libmonado_is_read_next_to_the_manifest_the_same_way_as_the_openxr_loader() {
+        let (_dir, tree) = tree();
+        tree.file(MONADO, r#"{"runtime": {"MND_libmonado_path": "../../../lib/libmonado.so"}}"#)
+            .file("/usr/lib/libmonado.so", "");
+
+        assert_eq!(
+            libmonado(&tree.host(ENV)),
+            PathBuf::from("/usr/share/openxr/1/../../../lib/libmonado.so")
+        );
+    }
+
+    #[test]
+    fn a_bare_libmonado_name_is_left_for_the_dynamic_linker() {
+        let (_dir, tree) = tree();
+        tree.file(MONADO, r#"{"runtime": {"MND_libmonado_path": "libmonado.so"}}"#);
+
+        assert_eq!(libmonado(&tree.host(ENV)), PathBuf::from("libmonado.so"));
+    }
+
+    #[test]
+    fn without_a_declared_libmonado_the_dynamic_linker_is_left_to_find_it() {
+        let (_dir, tree) = tree();
+        tree.file(MONADO, "{}");
+
+        assert_eq!(libmonado(&tree.host(ENV)), PathBuf::from("libmonado.so"));
+    }
+
+    #[test]
+    fn with_no_runtime_at_all_libmonado_falls_back_the_same_way() {
+        let (_dir, tree) = tree();
+
+        assert_eq!(libmonado(&tree.host(ENV)), PathBuf::from("libmonado.so"));
     }
 }

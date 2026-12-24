@@ -169,8 +169,12 @@ pub enum Message {
     Go(Page),
     /// Something for the VR session.
     Session(session::Message),
+    /// Recentre the running session's view on the headset's position now.
+    Recenter,
     /// The running session was asked to stop, or could not be.
     StopAsked(Result<(), String>),
+    /// The running session was asked to recentre, or could not be.
+    RecenterAsked(Result<(), String>),
     /// Something for WayVR: the stream, or the status.
     Wayvr(wayvr::Message),
     /// WayVR was asked to close, or could not be.
@@ -283,7 +287,9 @@ impl App {
             Message::Live(message) => self.watch(message),
             Message::Go(page) => self.go_to(page.screen()),
             Message::Session(message) => self.run_session(message),
+            Message::Recenter => self.recenter(),
             Message::StopAsked(asked) => self.stop_asked(asked),
+            Message::RecenterAsked(asked) => self.recenter_asked(asked),
             Message::Wayvr(message) => self.open_wayvr(message),
             Message::WayvrCloseAsked(asked) => self.wayvr_close_asked(asked),
         }
@@ -410,6 +416,30 @@ impl App {
             });
         }
         scan(&self.host)
+    }
+
+    /// Recentres the local spaces of whatever VR session is running, so
+    /// taking the headset off and putting it back on, or lying down, does
+    /// not leave the view turned away.
+    fn recenter(&mut self) -> Task<Message> {
+        if self.vr_status().can_recenter() { self.ask_to_recenter() } else { Task::none() }
+    }
+
+    fn ask_to_recenter(&mut self) -> Task<Message> {
+        let host = self.host.clone();
+        let ask = async move {
+            let library = vinux_core::live::libmonado(&host);
+            vinux_xr::recenter(&library).map_err(|error| error.to_string())
+        };
+        Task::perform(ask, Message::RecenterAsked)
+    }
+
+    fn recenter_asked(&mut self, asked: Result<(), String>) -> Task<Message> {
+        self.notice = Some(match asked {
+            Ok(()) => Notice { good: true, title: "Recentred.".to_owned(), details: Vec::new() },
+            Err(why) => Notice { good: false, title: "Could not recentre.".to_owned(), details: vec![why] },
+        });
+        Task::none()
     }
 
     /// Whether WayVR could be opened or closed from here right now: its own
@@ -1122,6 +1152,19 @@ mod tests {
     }
 
     #[test]
+    fn only_a_running_session_can_be_recentred_from_the_button() {
+        let ready = [
+            said(&Event::Log { line: "INFO [wmr] headset found".into() }),
+            said(&Event::Ready { seconds: 0.9 }),
+        ];
+        let off = home_after([]);
+        let on = home_after(std::iter::once(vr(session::Message::Start)).chain(ready));
+
+        assert!(window(&off).find("Recentre").is_err());
+        assert!(matches!(clicked(&on, "Recentre").as_slice(), [Message::Recenter]));
+    }
+
+    #[test]
     fn the_sidebar_says_whether_vr_is_on_from_every_page() {
         let off = home_after([]);
         let on = home_after([
@@ -1234,6 +1277,36 @@ mod tests {
         let _ = app.update(Message::StopAsked(Err("no such process".into())));
 
         assert_eq!(notice_title(&app), Some("The session could not be stopped."));
+    }
+
+    #[test]
+    fn recentring_is_refused_without_a_running_session() {
+        let mut app = home_after([]);
+
+        let task = app.update(Message::Recenter);
+
+        assert!(run(task).is_empty(), "nothing is running, so there is nothing to recentre");
+    }
+
+    #[test]
+    fn a_recentre_that_could_not_be_asked_is_reported() {
+        let mut app = home_after([]);
+
+        let _ = app.update(Message::RecenterAsked(Err("not connected".into())));
+
+        assert_eq!(notice_title(&app), Some("Could not recentre."));
+    }
+
+    #[test]
+    fn a_successful_recentre_says_so() {
+        let mut app = home_after([]);
+
+        let _ = app.update(Message::RecenterAsked(Ok(())));
+
+        assert_eq!(
+            app.notice.as_ref().map(|notice| (notice.good, notice.title.as_str())),
+            Some((true, "Recentred."))
+        );
     }
 
     // ---- WayVR -------------------------------------------------------------

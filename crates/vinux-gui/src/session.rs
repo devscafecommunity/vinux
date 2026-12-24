@@ -63,6 +63,11 @@ impl Status<'_> {
         matches!(self, Self::Off | Self::Failed(_))
     }
 
+    /// Whether there is a session running to recentre, whoever started it.
+    pub const fn can_recenter(&self) -> bool {
+        matches!(self, Self::Running | Self::RunningElsewhere(_))
+    }
+
     /// Whether there is a session that could be stopped.
     pub const fn can_stop(&self) -> bool {
         matches!(self, Self::Starting | Self::Running | Self::RunningElsewhere(_))
@@ -368,6 +373,25 @@ mod tests {
         assert!(stoppable.iter().all(|status| status.can_stop() && !status.can_start()));
         assert!(!Status::Blocked("x").can_start() && !Status::Blocked("x").can_stop());
         assert!(!Status::Stopping.can_start() && !Status::Stopping.can_stop());
+    }
+
+    #[test]
+    fn only_a_running_session_can_be_recentred() {
+        let elsewhere = run::State {
+            owner: 1,
+            headset: String::new(),
+            runtime: String::new(),
+            mode: String::new(),
+            selected: "/m.json".into(),
+            previous: run::Previous::Absent,
+        };
+
+        assert!(Status::Running.can_recenter());
+        assert!(Status::RunningElsewhere(&elsewhere).can_recenter());
+        assert!(!Status::Off.can_recenter());
+        assert!(!Status::Starting.can_recenter());
+        assert!(!Status::Stopping.can_recenter());
+        assert!(!Status::Failed("x").can_recenter());
     }
 
     #[test]

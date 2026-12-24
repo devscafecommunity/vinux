@@ -12,6 +12,7 @@ repository = "https://github.com/devscafecommunity/vinux"
 vinux-core = { path = "crates/vinux-core" }
 vinux-xr = { path = "crates/vinux-xr" }
 openxr = { version = "0.23", default-features = false, features = ["loaded"] }
+libloading = "0.8"
 vinux-gui = { path = "crates/vinux-gui" }
 serde = { version = "1", features = ["derive"] }
 # float_roundtrip: a recording read back is exactly what was written.
