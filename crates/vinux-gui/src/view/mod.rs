@@ -1,5 +1,6 @@
 //! The window contents, drawn from the app's state.
 
+mod live;
 mod report;
 mod review;
 mod widgets;
@@ -21,23 +22,25 @@ const CONTENT_WIDTH: f32 = 860.0;
 
 pub fn view(app: &App) -> El<'_> {
     let body = match (&app.screen, &app.scan) {
-        (_, None) => hero_card(style::TEXT_FAINT, "Checking this machine…", Vec::new(), Vec::new()),
-        (Screen::Report, Some(scan)) => report::view(scan, app.notice.as_ref()),
-        (Screen::ReviewFix { plan, include_optional }, _) => review::fix(plan, *include_optional),
-        (Screen::ReviewUndo { applied }, _) => review::undo(applied),
-        (Screen::Working(_), _) => review::working(),
+        (Screen::Live, _) => live::view(&app.live),
+        (_, None) => page(hero_card(style::TEXT_FAINT, "Checking this machine…", Vec::new(), Vec::new())),
+        (Screen::Report, Some(scan)) => page(report::view(scan, app.notice.as_ref())),
+        (Screen::ReviewFix { plan, include_optional }, _) => page(review::fix(plan, *include_optional)),
+        (Screen::ReviewUndo { applied }, _) => page(review::undo(applied)),
+        (Screen::Working(_), _) => page(review::working()),
     };
-    let page = container(container(body).max_width(CONTENT_WIDTH)).center_x(Fill).padding([8, 24]);
 
-    container(column![header(app), scrollable(column![page, space().height(24)]).height(Fill)])
-        .style(style::window)
-        .width(Fill)
-        .height(Fill)
-        .into()
+    container(column![header(app), body]).style(style::window).width(Fill).height(Fill).into()
 }
 
-/// The bar above every screen. Its buttons act on the report, so they are
-/// only there while the report is.
+/// A screen that reads from top to bottom: a column of readable width that
+/// scrolls. The live view is the one screen that fills the window instead.
+fn page(body: El<'_>) -> El<'_> {
+    let column_of_text = container(container(body).max_width(CONTENT_WIDTH)).center_x(Fill).padding([8, 24]);
+    scrollable(column![column_of_text, space().height(24)]).height(Fill).into()
+}
+
+/// The bar above every screen. Its buttons belong to the screen below it.
 fn header(app: &App) -> El<'_> {
     let scan = app.scan.as_ref().filter(|_| app.screen == Screen::Report);
     let undo = scan
@@ -45,6 +48,9 @@ fn header(app: &App) -> El<'_> {
         .map(|_| action("Undo changes", style::tool, Some(Message::ReviewUndo)));
     let copy_label = if app.copied { "Copied" } else { "Copy report" };
     let copy = scan.map(|_| action(copy_label, style::tool, Some(Message::CopyReport)));
+    let live = scan.map(|_| action("Live view", style::tool, Some(Message::OpenLive)));
+    let back = (app.screen == Screen::Live)
+        .then(|| action("Back to the report", style::tool, Some(Message::Cancel)));
 
     container(
         row![
@@ -54,6 +60,8 @@ fn header(app: &App) -> El<'_> {
         ]
         .push(undo)
         .push(copy)
+        .push(live)
+        .push(back)
         .spacing(12)
         .align_y(Alignment::Center),
     )

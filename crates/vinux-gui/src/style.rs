@@ -18,6 +18,10 @@ pub const OK: Color = color!(0x3ddc97);
 pub const INFO: Color = color!(0x5ab8ff);
 pub const WARN: Color = color!(0xffc857);
 pub const FAIL: Color = color!(0xff5c7a);
+/// Colours that tell the devices in the live view apart, after `ACCENT`.
+pub const TINT_2: Color = color!(0xffa06b);
+pub const TINT_3: Color = color!(0x4fd8c8);
+pub const TINT_4: Color = color!(0xd79bff);
 
 pub const RADIUS: f32 = 12.0;
 
@@ -107,6 +111,15 @@ pub fn dot(tint: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(tint.into()),
         border: Border { color: with_alpha(tint, 0.25), width: 5.0, radius: 999.0.into() },
+        ..Default::default()
+    }
+}
+
+/// A small solid disc that says which colour a thing is drawn in.
+pub fn swatch(tint: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(tint.into()),
+        border: Border { color: Color::TRANSPARENT, width: 0.0, radius: 999.0.into() },
         ..Default::default()
     }
 }

@@ -2,18 +2,19 @@
 //! runs on and keeps it current while headsets are plugged in and set up.
 
 mod app;
+mod live;
 mod style;
 mod view;
 
-pub use app::{App, Message};
+pub use app::{App, Message, Start};
 
-/// Opens the vinux window and runs until it is closed.
-pub fn run() -> iced::Result {
-    iced::application(App::boot, App::update, App::view)
+/// Opens the vinux window on `start` and runs until it is closed.
+pub fn run(start: Start) -> iced::Result {
+    iced::application(move || App::boot(start), App::update, App::view)
         .title("vinux")
         .theme(App::theme)
         .subscription(App::subscription)
-        .window_size((980.0, 780.0))
+        .window_size((1100.0, 800.0))
         .antialiasing(true)
         .run()
 }

@@ -1,5 +1,6 @@
 //! Application state and how it changes.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use iced::{Element, Subscription, Task, Theme};
@@ -7,7 +8,7 @@ use vinux_core::doctor::{self, Report};
 use vinux_core::fix::{self, Applied, Outcome, Plan, Prompt, Request};
 use vinux_core::{Host, render};
 
-use crate::{style, view};
+use crate::{live, style, view};
 
 /// How often the machine is checked again, so plugging a headset in or fixing
 /// a problem shows up without pressing anything.
@@ -29,6 +30,26 @@ impl Scan {
     }
 }
 
+/// What the window opens on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Start {
+    /// The doctor's report.
+    #[default]
+    Report,
+    /// The live view, already watching.
+    Live,
+}
+
+impl Start {
+    /// What has to happen before the window shows what it was opened for.
+    const fn opening(self) -> Option<Message> {
+        match self {
+            Self::Report => None,
+            Self::Live => Some(Message::OpenLive),
+        }
+    }
+}
+
 /// What the window is showing.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Screen {
@@ -45,6 +66,8 @@ pub(crate) enum Screen {
     },
     /// Waiting for the password prompt and the changes behind it.
     Working(Job),
+    /// The room as the runtime sees it, while it runs.
+    Live,
 }
 
 /// The two things vinux does with administrator rights.
@@ -71,6 +94,13 @@ pub struct App {
     pub(crate) notice: Option<Notice>,
     /// Whether the report shown has been copied to the clipboard.
     pub(crate) copied: bool,
+    /// What the live view shows.
+    pub(crate) live: live::Session,
+    /// The vinux binary, which the live view runs to get its stream. `None`
+    /// leaves the stream to whoever sends [`Message::Live`].
+    live_program: Option<PathBuf>,
+    /// How many times the live view has asked for its stream.
+    live_attempt: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -96,6 +126,10 @@ pub enum Message {
     /// A job came back, with its outcomes or the reason it never ran.
     Finished(Job, Result<Vec<Outcome>, String>),
     DismissNotice,
+    /// Open the live view and start watching the runtime.
+    OpenLive,
+    /// Something for the live view: the stream, or the pointer.
+    Live(live::Message),
 }
 
 /// Looks at the machine off the UI thread.
@@ -157,15 +191,25 @@ impl Job {
 }
 
 impl App {
-    pub fn boot() -> (Self, Task<Message>) {
-        let app = Self::on(Host::live());
+    pub fn boot(start: Start) -> (Self, Task<Message>) {
+        let mut app = Self { live_program: std::env::current_exe().ok(), ..Self::on(Host::live()) };
+        let opened = start.opening().map_or_else(Task::none, |message| app.update(message));
         let first_scan = scan(&app.host);
-        (app, first_scan)
+        (app, Task::batch([first_scan, opened]))
     }
 
     /// An app for `host` that has not looked at it yet.
     pub fn on(host: Host) -> Self {
-        Self { host, scan: None, screen: Screen::Report, notice: None, copied: false }
+        Self {
+            host,
+            scan: None,
+            screen: Screen::Report,
+            notice: None,
+            copied: false,
+            live: live::Session::default(),
+            live_program: None,
+            live_attempt: 0,
+        }
     }
 
     /// An app already showing `scan`, for tests and previews.
@@ -188,6 +232,8 @@ impl App {
             Message::Undo => self.undo(),
             Message::Finished(job, result) => self.finish(job, result),
             Message::DismissNotice => self.dismiss_notice(),
+            Message::OpenLive => self.open_live(),
+            Message::Live(message) => self.watch(message),
         }
     }
 
@@ -252,6 +298,19 @@ impl App {
         Task::none()
     }
 
+    /// Opens the live view on a stream of its own. Whatever an earlier visit
+    /// saw is gone, except where the camera was left.
+    fn open_live(&mut self) -> Task<Message> {
+        self.live = self.live.fresh();
+        self.live_attempt += 1;
+        self.go_to(Screen::Live)
+    }
+
+    fn watch(&mut self, message: live::Message) -> Task<Message> {
+        self.live.update(message);
+        Task::none()
+    }
+
     pub fn view(&self) -> Element<'_, Message> {
         view::view(self)
     }
@@ -261,7 +320,19 @@ impl App {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        iced::time::every(RESCAN_EVERY).map(|_| Message::Rescan)
+        let rescan = iced::time::every(RESCAN_EVERY).map(|_| Message::Rescan);
+        let stream = self
+            .live_source()
+            .map(|source| Subscription::run_with(source, live::Feed::start).map(Message::Live));
+        Subscription::batch(std::iter::once(rescan).chain(stream))
+    }
+
+    /// The stream the live view should be reading right now: its own, for
+    /// as long as it is open. Leaving the view drops the stream, which stops
+    /// the process behind it.
+    pub(crate) fn live_source(&self) -> Option<live::Source> {
+        let program = self.live_program.clone().filter(|_| self.screen == Screen::Live)?;
+        Some(live::Source { program, attempt: self.live_attempt })
     }
 }
 
@@ -422,7 +493,7 @@ mod tests {
 
     #[test]
     fn before_the_first_scan_it_says_it_is_checking() {
-        let (app, _scan) = App::boot();
+        let (app, _scan) = App::boot(Start::Report);
         let mut ui = simulator(&app);
 
         assert!(ui.find("Checking this machine…").is_ok());
@@ -754,6 +825,275 @@ mod tests {
         assert!(simulator(&app).find("3 changes undone.").is_ok());
     }
 
+    // ---- the live view ---------------------------------------------------
+
+    use vinux_core::live::{FORMAT, Hello, Record, Space, State, Status};
+
+    fn live(message: live::Message) -> Message {
+        Message::Live(message)
+    }
+
+    fn hello(tracks_position: bool) -> Message {
+        live(live::Message::Record(Record::Hello(Hello {
+            format: FORMAT,
+            runtime: "Monado(XRT)".into(),
+            runtime_version: "25.1.0".into(),
+            space: Space::Stage,
+            tracks_position,
+        })))
+    }
+
+    fn status(state: State, detail: &str) -> Message {
+        live(live::Message::Record(Record::Status(Status { state, detail: detail.into() })))
+    }
+
+    /// The demo session, as the messages its stream would deliver.
+    fn demo_session() -> impl Iterator<Item = Message> {
+        fixture::live_session().into_iter().map(|record| live(live::Message::Record(record)))
+    }
+
+    /// An app with the live view open that has then received `messages`.
+    fn live_after(messages: impl IntoIterator<Item = Message>) -> App {
+        app_after(scan_of(fixture::hp_vr1000_ready), std::iter::once(Message::OpenLive).chain(messages))
+    }
+
+    /// The live view fills the window, so it is tried in one of the size
+    /// the app opens with.
+    const WINDOW: (f32, f32) = (1100.0, 800.0);
+
+    fn window(app: &App) -> Simulator<'_, Message> {
+        Simulator::with_size(Default::default(), WINDOW, app.view())
+    }
+
+    #[test]
+    fn the_report_leads_to_the_live_view_and_back() {
+        let mut app = App::showing(scan_of(fixture::hp_vr1000_ready));
+
+        let mut ui = simulator(&app);
+        ui.click("Live view").unwrap();
+        let clicked: Vec<Message> = ui.into_messages().collect();
+        assert!(matches!(clicked.as_slice(), [Message::OpenLive]), "{clicked:?}");
+
+        let _ = app.update(Message::OpenLive);
+        assert_eq!(app.screen, Screen::Live);
+        let mut ui = window(&app);
+        assert!(ui.find("Live view").is_err() && ui.find("Copy report").is_err());
+        ui.click("Back to the report").unwrap();
+        let clicked: Vec<Message> = ui.into_messages().collect();
+        assert!(matches!(clicked.as_slice(), [Message::Cancel]), "{clicked:?}");
+
+        let _ = app.update(Message::Cancel);
+        assert_eq!(app.screen, Screen::Report);
+    }
+
+    #[test]
+    fn the_live_view_says_what_it_is_connected_to() {
+        let connecting = live_after([]);
+        assert!(window(&connecting).find("Connecting…").is_ok());
+
+        let watching = live_after([hello(true)]);
+        let mut ui = window(&watching);
+        assert!(ui.find("Watching Monado(XRT) 25.1.0").is_ok());
+        assert!(ui.find("Positions are in metres from the middle of the floor.").is_ok());
+        assert!(ui.find(vinux_core::live::ROTATION_ONLY).is_err());
+    }
+
+    #[test]
+    fn while_no_runtime_runs_it_says_it_is_waiting_and_for_what() {
+        let app = live_after([status(State::Waiting, "No VR runtime is running. Start a VR session.")]);
+        let mut ui = window(&app);
+
+        assert!(ui.find("Waiting for a runtime").is_ok());
+        assert!(ui.find("No VR runtime is running. Start a VR session.").is_ok());
+        assert!(ui.find("Watch again").is_err(), "it is still trying by itself");
+    }
+
+    #[test]
+    fn a_stream_that_stopped_says_why_and_can_be_started_again() {
+        let mut app = live_after([
+            status(State::Unsupported, "SteamVR cannot be watched from outside."),
+            live(live::Message::Ended),
+        ]);
+        let before = app.live_attempt;
+        let mut ui = window(&app);
+
+        assert!(ui.find("Not watching").is_ok());
+        assert!(ui.find("SteamVR cannot be watched from outside.").is_ok());
+        ui.click("Watch again").unwrap();
+        let clicked: Vec<Message> = ui.into_messages().collect();
+        assert!(matches!(clicked.as_slice(), [Message::OpenLive]), "{clicked:?}");
+
+        let _ = app.update(Message::OpenLive);
+        assert_eq!(app.live_attempt, before + 1);
+        assert!(window(&app).find("Connecting…").is_ok());
+    }
+
+    #[test]
+    fn a_stream_that_ended_leaves_its_last_picture_as_it_was() {
+        let app = live_after(demo_session().chain([live(live::Message::Ended)]));
+        let mut ui = window(&app);
+
+        assert!(ui.find("Not watching").is_ok());
+        assert!(ui.find("The stream ended.").is_ok());
+        assert!(ui.find("x +0.60   y +1.65   z +0.00 m").is_ok());
+        assert!(ui.find("Tracked").is_ok());
+        assert!(ui.find("Rotation only").is_err(), "positions that were tracked still read as tracked");
+    }
+
+    #[test]
+    fn a_runtime_that_tracks_rotation_only_is_called_that() {
+        let frame = fixture::live_session().swap_remove(1);
+        let app = live_after([hello(false), live(live::Message::Record(frame))]);
+        let mut ui = window(&app);
+
+        assert!(ui.find(vinux_core::live::ROTATION_ONLY).is_ok());
+        assert!(ui.find("Rotation only").is_ok());
+        assert!(ui.find("Tracked").is_err());
+    }
+
+    #[test]
+    fn every_device_is_listed_with_where_it_is_and_how_it_is_turned() {
+        let app = live_after(demo_session());
+        let mut ui = window(&app);
+
+        for name in ["HP Windows Mixed Reality Headset", "WMR Left Controller", "WMR Right Controller"] {
+            assert!(ui.find(name).is_ok(), "{name}");
+        }
+        // The walk ends where it began: 0.6 m to the right, facing forward.
+        assert!(ui.find("x +0.60   y +1.65   z +0.00 m").is_ok());
+        assert!(ui.find("yaw +0.0°   pitch +0.0°   roll +0.0°").is_ok());
+        assert!(ui.find("Tracked").is_ok());
+    }
+
+    #[test]
+    fn a_device_that_lost_its_position_is_flagged() {
+        let until_the_loss = demo_session().take(1 + 70);
+        let app = live_after(until_the_loss);
+        let mut ui = window(&app);
+
+        assert!(ui.find("Position lost").is_ok());
+        assert!(ui.find("WMR Left Controller lost position tracking").is_ok());
+    }
+
+    #[test]
+    fn what_happened_is_logged_with_its_time_newest_at_the_top() {
+        let app = live_after(demo_session());
+        let mut ui = window(&app);
+
+        let mut position = |text: &str| ui.find(text).unwrap().bounds().y;
+        let lost = position("WMR Left Controller lost position tracking");
+        let regained = position("WMR Left Controller has position tracking again");
+        let appeared = position("WMR Right Controller appeared");
+        assert!(regained < lost && lost < appeared, "{regained} {lost} {appeared}");
+        assert!(ui.find("2.0 s").is_ok(), "when the position was lost");
+    }
+
+    #[test]
+    fn before_anything_happens_the_lists_say_so() {
+        let app = live_after([]);
+        let mut ui = window(&app);
+
+        assert!(ui.find("No devices yet.").is_ok());
+        assert!(ui.find("Nothing has happened yet.").is_ok());
+    }
+
+    #[test]
+    fn the_view_can_be_paused_and_resumed() {
+        let mut app = live_after([hello(true)]);
+
+        let mut ui = window(&app);
+        ui.click("Pause").unwrap();
+        let clicked: Vec<Message> = ui.into_messages().collect();
+        assert!(matches!(clicked.as_slice(), [Message::Live(live::Message::Pause(true))]), "{clicked:?}");
+
+        let _ = app.update(live(live::Message::Pause(true)));
+        let mut ui = window(&app);
+        assert!(ui.find("Pause").is_err());
+        ui.click("Resume").unwrap();
+        let clicked: Vec<Message> = ui.into_messages().collect();
+        assert!(matches!(clicked.as_slice(), [Message::Live(live::Message::Pause(false))]), "{clicked:?}");
+    }
+
+    #[test]
+    fn a_paused_view_says_that_the_picture_is_held() {
+        let running = live_after([hello(true)]);
+        let paused = live_after([hello(true), live(live::Message::Pause(true))]);
+        let held = "Paused. The picture holds still; the log goes on.";
+
+        assert!(window(&running).find(held).is_err());
+        assert!(window(&paused).find(held).is_ok());
+    }
+
+    #[test]
+    fn the_view_buttons_point_the_camera() {
+        let mut app = live_after([hello(true)]);
+        let buttons =
+            [("Room", live::Preset::Room), ("Top", live::Preset::Top), ("Side", live::Preset::Side)];
+
+        for (label, preset) in buttons {
+            let mut ui = window(&app);
+            ui.click(label).unwrap();
+            let clicked: Vec<Message> = ui.into_messages().collect();
+            assert!(
+                matches!(clicked.as_slice(), [Message::Live(live::Message::Look(looked))] if *looked == preset),
+                "{label}: {clicked:?}"
+            );
+        }
+
+        let _ = app.update(live(live::Message::Look(live::Preset::Top)));
+        assert_eq!(app.live.camera, live::Preset::Top.camera());
+    }
+
+    #[test]
+    fn opening_the_live_view_again_starts_a_new_stream_and_keeps_the_camera() {
+        let mut app = live_after(demo_session().chain([live(live::Message::Look(live::Preset::Side))]));
+        let first = app.live_attempt;
+
+        let _ = app.update(Message::Cancel);
+        let _ = app.update(Message::OpenLive);
+
+        assert_eq!(app.live_attempt, first + 1);
+        assert_eq!(app.live.link, live::Link::Connecting);
+        assert!(app.live.frame.is_none() && app.live.events.is_empty());
+        assert_eq!(app.live.camera, live::Preset::Side.camera());
+    }
+
+    #[test]
+    fn the_stream_is_read_only_while_the_live_view_is_open() {
+        let program = PathBuf::from("/usr/bin/vinux");
+        let mut app =
+            App { live_program: Some(program.clone()), ..App::showing(scan_of(fixture::hp_vr1000_ready)) };
+        assert_eq!(app.live_source(), None);
+
+        let _ = app.update(Message::OpenLive);
+        let first = app.live_source().expect("a stream while the view is open");
+        assert_eq!(first.program, program);
+
+        let _ = app.update(Message::Cancel);
+        assert_eq!(app.live_source(), None);
+
+        let _ = app.update(Message::OpenLive);
+        assert_ne!(app.live_source(), Some(first), "a new visit is a new stream");
+    }
+
+    #[test]
+    fn the_app_can_open_straight_into_the_live_view() {
+        let (on_the_report, _scan) = App::boot(Start::Report);
+        let (watching, _scan) = App::boot(Start::Live);
+
+        assert_eq!(on_the_report.screen, Screen::Report);
+        assert_eq!(on_the_report.live_source(), None);
+        assert_eq!(watching.screen, Screen::Live);
+        assert!(watching.live_source().is_some(), "it runs itself to get the stream");
+    }
+
+    #[test]
+    fn without_a_program_to_run_there_is_no_stream_to_read() {
+        let app = live_after([]);
+
+        assert_eq!(app.live_source(), None);
+    }
+
     /// Renders the main states to PNG for a visual check:
     /// `cargo test -p vinux-gui -- --ignored snapshots`, then look in `$TMPDIR/vinux-snapshots`.
     #[test]
@@ -780,8 +1120,33 @@ mod tests {
             ("review-undo", app_after(scan_after_fixing(FIXABLE), [Message::ReviewUndo])),
         ];
 
-        for (name, app) in states {
-            let mut ui = simulator(&app);
+        let look = |preset| live(live::Message::Look(preset));
+        let waiting =
+            status(State::Waiting, "No VR runtime is running. Start a VR session and this picks it up.");
+        let stopped = status(State::Unsupported, "This runtime cannot be watched from outside.");
+        let live_states = [
+            ("live-connecting", live_after([])),
+            ("live-watching", live_after(demo_session().take(1 + 100))),
+            ("live-position-lost", live_after(demo_session().take(1 + 70))),
+            ("live-jumped", live_after(demo_session().take(1 + 124))),
+            ("live-top", live_after(demo_session().take(1 + 100).chain([look(live::Preset::Top)]))),
+            ("live-side", live_after(demo_session().take(1 + 100).chain([look(live::Preset::Side)]))),
+            (
+                "live-rotation-only",
+                live_after([hello(false)].into_iter().chain(demo_session().skip(1).take(30))),
+            ),
+            (
+                "live-paused",
+                live_after(demo_session().take(1 + 100).chain([live(live::Message::Pause(true))])),
+            ),
+            ("live-waiting", live_after([waiting])),
+            ("live-stopped", live_after([stopped, live(live::Message::Ended)])),
+        ];
+
+        let pages = states.into_iter().map(|(name, app)| (name, app, (980.0, 2400.0)));
+        let windows = live_states.into_iter().map(|(name, app)| (name, app, WINDOW));
+        for (name, app, size) in pages.chain(windows) {
+            let mut ui = Simulator::with_size(Default::default(), size, app.view());
             let snapshot = ui.snapshot(&app.theme()).expect("snapshot");
             assert!(snapshot.matches_image(dir.join(format!("{name}.png"))).expect("write image"));
         }
