@@ -8,6 +8,7 @@ mod live;
 mod output;
 mod recenter;
 mod run;
+mod tool;
 mod wayvr;
 
 use std::io::IsTerminal;
@@ -118,6 +119,15 @@ enum Command {
         #[arg(long)]
         close: bool,
     },
+    /// List the tools you keep for the plugged-in headset, or open one.
+    ///
+    /// Tools are programs on this machine, like a tuner or a calibration
+    /// app, declared in ~/.config/vinux/tools.toml for a headset's recipe
+    /// id. Without an id this lists the ones for the headset plugged in.
+    Tool {
+        /// The tool to open.
+        id: Option<String>,
+    },
     /// Serves one request with administrator rights. Started by `fix` and
     /// `revert`; not meant to be run by hand.
     #[command(hide = true)]
@@ -137,6 +147,7 @@ fn main() -> ExitCode {
         Some(Command::Recenter) => recenter::recenter(),
         Some(Command::Wayvr { close: false }) => wayvr::open(),
         Some(Command::Wayvr { close: true }) => wayvr::close(),
+        Some(Command::Tool { id }) => tool::tool(id.as_deref()),
         Some(Command::Privileged { request }) => fix::privileged(&request),
     }
 }
