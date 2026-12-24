@@ -9,8 +9,9 @@ use crate::app::Message;
 use crate::live::{self, Link, Preset, Session, Viewport, tint};
 use crate::style;
 
-/// Width of the column beside the room.
-const SIDE_WIDTH: f32 = 320.0;
+/// Width of the column beside the room: wide enough for three angles of
+/// three digits each on one line.
+const SIDE_WIDTH: f32 = 352.0;
 
 const HOW_TO_LOOK: &str = "Drag to turn the room, scroll to move closer.";
 const PAUSED: &str = "Paused. The picture holds still; the log goes on.";
