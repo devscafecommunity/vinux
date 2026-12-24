@@ -7,9 +7,11 @@
 
 mod plan;
 mod state;
+mod stray;
 
 pub use plan::{Blocked, Plan, available_modes, modes, plan};
 pub use state::{Previous, State, Stop, begin, clear_stale_socket, end, recover, running, stop};
+pub use stray::{GRACE, stop_strays};
 
 use serde::{Deserialize, Serialize};
 
