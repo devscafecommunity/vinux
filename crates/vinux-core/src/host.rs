@@ -110,6 +110,13 @@ impl Host {
     }
 
     /// Ids of the running processes called `name`.
+    /// Whether process `pid` exists, on the real machine regardless of
+    /// where this host's files are. Sessions are owned by real processes
+    /// even when vinux looks at a captured machine.
+    pub fn process_alive(pid: u32) -> bool {
+        std::path::Path::new(&format!("/proc/{pid}")).exists()
+    }
+
     pub fn processes_named(&self, name: &str) -> Vec<u32> {
         let ids = self.list("/proc").into_iter().filter_map(|entry| entry.parse::<u32>().ok());
         ids.filter(|id| self.read(format!("/proc/{id}/comm")).is_some_and(|comm| comm.trim() == name))

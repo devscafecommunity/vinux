@@ -17,6 +17,7 @@ pub mod render;
 pub mod run;
 pub mod system;
 pub mod usb;
+pub mod wayvr;
 
 pub use host::Host;
 pub use recipe::{Catalog, Recipe};

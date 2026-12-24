@@ -65,19 +65,13 @@ fn no_home() -> std::io::Error {
     std::io::Error::other("HOME is not set, so there is nowhere to keep the session's record")
 }
 
-/// Whether process `pid` exists. Sessions are owned by real processes even
-/// when vinux looks at a captured machine, so this asks the real kernel.
-fn is_alive(pid: u32) -> bool {
-    std::path::Path::new(&format!("/proc/{pid}")).exists()
-}
-
 fn load(host: &Host) -> Option<State> {
     serde_json::from_str(&host.read_raw(state_path(host)?)?).ok()
 }
 
 /// The session that is running right now, if there is one.
 pub fn running(host: &Host) -> Option<State> {
-    load(host).filter(|state| is_alive(state.owner))
+    load(host).filter(|state| Host::process_alive(state.owner))
 }
 
 /// Selects the plan's runtime for a session owned by process `owner`. What
@@ -123,7 +117,7 @@ pub fn end(host: &Host) -> std::io::Result<()> {
 /// Cleans up after a session whose owner is gone. Returns whether there was
 /// one.
 pub fn recover(host: &Host) -> std::io::Result<bool> {
-    let abandoned = load(host).is_some_and(|state| !is_alive(state.owner));
+    let abandoned = load(host).is_some_and(|state| !Host::process_alive(state.owner));
     if abandoned {
         end(host)?;
     }
@@ -133,7 +127,7 @@ pub fn recover(host: &Host) -> std::io::Result<bool> {
 /// Asks the running session to stop. Its owner puts everything back.
 pub fn stop(host: &Host) -> std::io::Result<Stop> {
     let Some(state) = load(host) else { return Ok(Stop::NotRunning) };
-    if !is_alive(state.owner) {
+    if !Host::process_alive(state.owner) {
         end(host)?;
         return Ok(Stop::Recovered);
     }
