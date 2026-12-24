@@ -4,10 +4,10 @@ vinux is a Cargo workspace with four crates:
 
 | Crate | What it is |
 | --- | --- |
-| `vinux-core` | Recipes, host probes, the doctor, fix and the live stream. No UI, no C. |
+| `vinux-core` | Recipes, host probes, the doctor, fix, sessions and the live stream. No UI, no C. |
 | `vinux-xr` | Reads the live stream from a running OpenXR runtime. The only crate with `unsafe` code. |
-| `vinux-gui` | The desktop app (iced). Draws the report, rescans on a timer, reviews and applies fixes, and draws the live view. |
-| `vinux` | The `vinux` binary: opens the app, or runs `doctor`, `fix`, `revert` and `live` in the terminal. |
+| `vinux-gui` | The desktop app (iced): an overview, the doctor's report with fixes, the live view and the session. |
+| `vinux` | The `vinux` binary: opens the app, or runs `doctor`, `fix`, `revert`, `run`, `stop` and `live` in the terminal. |
 
 Recipes live in [`devices/`](../devices), one TOML file per headset, and are compiled into `vinux-core` by
 its build script. Adding a headset does not touch Rust.
@@ -107,6 +107,43 @@ The process with administrator rights is the only one that writes, and it trusts
 When an action is already in place and its requirement still fails (the udev rules are installed but the
 headset was not replugged), the plan does not offer it again. It tells the user what else to try.
 
+## Run
+
+```
+recipe modes ──┐
+               ├──► run::plan ──► Plan ──► vinux run ──► runtime (child process)
+doctor, /proc ─┘                             │   ▲
+                                             │   └── run::begin / run::end: the OpenXR runtime selection
+                                             ▼
+                                      Events (JSON Lines) ──► the terminal, or the app's session page
+```
+
+A recipe can name **modes**: `[[mode]]` entries with an `id`, a `name`, a `description` and an `env` table.
+A mode may not set variables that decide what code gets loaded (`PATH`, `LD_PRELOAD` and the like).
+
+1. **Plan.** `run::plan` picks the mode, finds the runtime's binary and its OpenXR manifest (they share an
+   install prefix, in `/usr` and in a prefix Envision built) and refuses with a reason when something stands
+   in the way: no headset, an unknown mode, a runtime vinux cannot start, failures in the doctor's report, a
+   runtime that is already running.
+2. **Begin.** `run::begin` writes a record to `$XDG_STATE_HOME/vinux/session.json` with what
+   `~/.config/openxr/1/active_runtime.json` was (absent, a link, or a file), and only then points it at the
+   runtime's manifest.
+3. **Supervise.** `vinux run` starts the runtime in its own process group with the mode's environment,
+   passes on what it writes, and says it is ready when the runtime's socket appears. It ends the session
+   when it is told to (Ctrl+C, `vinux stop`), when nobody reads its output any more, or when the runtime
+   quits.
+4. **End.** `run::end` puts the selection back, unless something else changed it in the meantime, and
+   removes the record. A record whose owner is no longer alive is an abandoned session; the next
+   `vinux run` or `vinux stop` ends it.
+
+Unlike fix, none of this needs administrator rights: it touches one file in the user's own configuration,
+and the record of what it was is written first.
+
+The app does not start the runtime itself. **Start VR** runs `vinux run --json` and reads its events, the
+same way the live view runs `vinux live --json` (`feed.rs`). Closing the window asks that command to stop,
+so the session ends cleanly with it. A session started in a terminal shows up in the app through the
+record, and can be stopped from there.
+
 ## Live
 
 ```
@@ -145,7 +182,7 @@ regained tracking, or moved more than 30 cm between two samples a tenth of a sec
 prints them as they happen; the app logs them.
 
 **The app.** The live view runs `vinux live --json` as a child process and reads its output
-(`live/feed.rs`). The runtime's client library is somebody else's C code and the window should outlive it,
+(`feed.rs`). The runtime's client library is somebody else's C code and the window should outlive it,
 and the child already knows how to choose a runtime and reconnect. Leaving the view drops the feed, which
 stops the child. From there on everything is plain data:
 

@@ -9,13 +9,13 @@ that says how to recognise it and what the machine needs, and tools that read th
 vinux does not replace [Monado](https://monado.dev), [Envision](https://gitlab.com/gabmus/envision) or
 WiVRn. It sits on top of them and knows what each headset needs from them.
 
-![The vinux app showing an HP WMR headset on a machine that is not set up yet](docs/img/doctor.png)
+![The vinux app: the overview, with the headset, whether VR runs and the way to the other pages](docs/img/home.png)
 
 *The app running against the built-in demo machine (see [Try it without a headset](#try-it-without-a-headset)).*
 
 ## Status
 
-Early. Today vinux has three tools:
+Early. Today vinux has four tools, in a terminal and in one app:
 
 - The **doctor** detects the headset that is plugged in, checks everything its recipe asks for and tells you
   what is wrong. It is read-only.
@@ -24,8 +24,10 @@ Early. Today vinux has three tools:
   everything back.
 - **Live** shows where the runtime says the headset and the controllers are while a session runs, in a 3D
   view of the room, and logs what goes wrong: tracking lost, a device that jumps. It is read-only too.
+- **Run** starts a VR session: the runtime, in the mode you pick for the headset, selected as the OpenXR
+  runtime for as long as it runs. Stopping puts everything back.
 
-Launching sessions and calibration come next. See the [roadmap](docs/roadmap.md).
+Windows inside VR, games and calibration come next. See the [roadmap](docs/roadmap.md).
 
 | Headset | Runtime | Recipe |
 | --- | --- | --- |
@@ -45,7 +47,10 @@ cargo build --release
 ## Use
 
 ```sh
-vinux                    # open the app; it rescans every few seconds
+vinux                    # open the app: overview, doctor, live view and session
+vinux run                # start a VR session and stay with it; Ctrl+C stops it
+vinux run --mode room-scale   # in another of the headset's modes
+vinux stop               # stop the session, from anywhere
 vinux doctor             # the same report in the terminal
 vinux doctor --json      # for scripts
 vinux fix                # show what vinux would change, then ask before changing it
@@ -66,7 +71,32 @@ vinux live --json        # the stream itself, 30 samples a second; saved to a fi
 | 2 | vinux was used in a way it refuses, such as `vinux fix` as root. |
 | 3 | No headset vinux knows is plugged in. |
 
+### Starting VR
+
+![The session page: VR running, the headset's modes and what the runtime writes](docs/img/session.png)
+
+`vinux run`, or **Start VR** in the app, starts the headset's runtime and stays with it:
+
+- It starts the runtime in one of the headset's **modes**. A mode is a name for the environment the runtime
+  needs: the VR1000 has *Rotation only* (`WMR_SLAM=0`, the default, because it is what works) and *Room
+  scale*. Modes come from the recipe.
+- It selects that runtime in `~/.config/openxr/1/active_runtime.json`, so OpenXR applications find it, after
+  writing down what was there.
+- It says when the runtime accepts applications and passes on everything it logs. A runtime that gives up
+  is reported with its own last words, which is usually the whole diagnosis.
+- Stopping (Ctrl+C, `vinux stop`, **Stop VR**, or closing the app) asks the runtime to quit and puts the
+  runtime selection back as it was. A session that died without cleaning up is cleaned up by the next
+  `vinux run` or `vinux stop`.
+
+vinux will not start a session while the doctor has failures, while another runtime is running (one that
+Envision started, say), or for a runtime other than Monado.
+
+`vinux run` exits with 0 when the session was stopped, 1 when it could not start or ended by itself, and 3
+when no known headset is plugged in.
+
 ### What fix changes
+
+![The doctor's report](docs/img/doctor.png)
 
 ![The review screen listing each change and the file it writes](docs/img/review.png)
 

@@ -81,6 +81,28 @@ Nothing in a recipe is run or written as it stands. vinux derives its changes fr
 `vinux fix --dry-run` with the headset plugged in shows what your recipe leads to, without changing
 anything.
 
+### `[[mode]]`: the ways to run it
+
+Optional. Each mode is a name for the environment the runtime is started with by `vinux run` and **Start VR**.
+The first one is the default, so put the one that works first.
+
+```toml
+[[mode]]
+id = "rotation-only"                 # what `vinux run --mode` takes: lowercase, digits, dashes
+name = "Rotation only"               # what the app shows
+description = "Follows where you look, not where you walk."
+env = { WMR_SLAM = "0" }             # optional; variable names in capitals
+
+[[mode]]
+id = "room-scale"
+name = "Room scale"
+description = "Follows you through the room."
+```
+
+Say in the description what the user gets and what they give up. A mode may not set `PATH`, `HOME` or the
+`LD_*` variables that decide what code the runtime loads. A recipe without modes gets one, *Default*, that
+starts the runtime as it comes.
+
 ### `[[known_issue]]`: what goes wrong even when every check passes
 
 ```toml

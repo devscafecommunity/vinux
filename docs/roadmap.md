@@ -7,10 +7,12 @@ Each step is one pull request. Steps without a mark do not exist yet.
 | done | **Doctor** | Recipes, USB detection, read-only checks, the app and `vinux doctor`. First recipe: HP VR1000. |
 | done | **Fix** | `vinux fix`, `vinux revert` and the same in the app: udev rules, a file capability for the runtime and kernel module parameters, reviewed before they are applied, recorded in a journal and undone on request. |
 | done | **Live** | `vinux live` and the app's live view: where the runtime says every device is, 30 times a second, in a 3D view of the room, with a log of tracking losses and jumps. Sessions can be recorded and played back. |
-| next | **Deeper diagnosis** | Is the headset's display connected and seen as a headset? Is the USB link dropping (`error -71` in the kernel log)? Are the controllers paired? |
+| done | **Run** | `vinux run`, `vinux stop` and **Start VR** in the app: the runtime started in one of the headset's modes and selected as the OpenXR runtime while it runs. The app became a dashboard: overview, doctor, live view, session. |
+| next | **Windows in VR** | Install, configure and start WayVR from the app, so the desktop is there inside the headset. |
+| | **Games** | List the VR games in the Steam library and start them with the OpenVR bridge (xrizer) set up. |
+| | **Deeper diagnosis** | Is the headset's display connected and seen as a headset? Is the USB link dropping (`error -71` in the kernel log)? Are the controllers paired? |
 | | **More headsets** | The rest of the WMR family first, since Monado's driver already lists their USB ids. Then Rift, Vive and Index, PSVR, and standalone headsets over WiVRn. |
 | | **Runtime patches** | Recipes can carry patches for the runtime, such as the WMR controller fixes that made the VR1000 usable, and vinux builds a runtime with them. Upstream what can be upstreamed. |
-| | **Run** | Start a session from the app: runtime, environment from the recipe, OpenVR bridge, overlay. |
 | | **Tune** | Calibration in the app: controller offsets, floor height, tracking mode. |
 | | **Packaging** | AUR package, AppImage, CI. |
 | | **Languages** | Translations, Portuguese first. |
@@ -26,6 +28,15 @@ Each step is one pull request. Steps without a mark do not exist yet.
   `usbcore.autosuspend` that means USB devices connected before then keep the old default until they are
   replugged; the headset's own devices are covered by the udev rules either way. A parameter that must be
   on the command line cannot be a `kernel-param` fix today.
+
+## What run leaves for later
+
+- **Other runtimes.** Sessions start Monado. WiVRn and SteamVR are not started by vinux yet.
+- **A runtime that is installed but broken.** The doctor's `command` check passes when the binary exists.
+  One that cannot load its libraries (after a distro update moved a library it was built against) fails when
+  the session starts, with the loader's message in the log. *Deeper diagnosis* should catch it earlier.
+- **Remembering the mode.** The app starts in the headset's default mode every time it is opened.
+- **The OpenVR bridge and the overlay.** They belong to *Games* and *Windows in VR*.
 
 ## What live leaves for later
 
@@ -51,5 +62,6 @@ vinux started from the manual steps it took to get an HP VR1000 working. Each ma
 | `monado-cli test`, and judging the tracking by putting the headset on | Live shows what the runtime tracks, from outside the headset. |
 | Script that counts USB drops in the kernel log | Deeper diagnosis |
 | Monado rebuilt with the WMR controller patch | Runtime patches |
-| `WMR_SLAM=0`, Envision start order, overlay launcher | Run |
+| `WMR_SLAM=0` and the Envision start order | Run: the *Rotation only* mode, and one command that starts and stops. |
+| Overlay launcher (`wmr-wayvr.sh`) | Windows in VR |
 | Web tuner for controller offsets | Tune |
