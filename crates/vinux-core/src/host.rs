@@ -71,6 +71,13 @@ impl Host {
     }
 
     /// A non-empty environment variable.
+    /// The same machine as seen without one environment variable.
+    pub fn without_env(&self, key: &str) -> Self {
+        let mut copy = self.clone();
+        copy.env.remove(key);
+        copy
+    }
+
     pub fn env(&self, key: &str) -> Option<&str> {
         self.env.get(key).map(String::as_str).filter(|v| !v.is_empty())
     }
@@ -273,6 +280,17 @@ mod tests {
 
     fn host(root: &Path, env: &[(&str, &str)]) -> Host {
         Host::at(root, env.iter().map(|(k, v)| (k.to_string(), v.to_string())))
+    }
+
+    #[test]
+    fn a_variable_can_be_left_out_of_a_copy_of_the_host() {
+        let original = host(Path::new("/"), &[("HOME", "/home/vr"), ("XR_RUNTIME_JSON", "/x.json")]);
+
+        let copy = original.without_env("XR_RUNTIME_JSON");
+
+        assert_eq!(copy.env("XR_RUNTIME_JSON"), None);
+        assert_eq!(copy.env("HOME"), Some("/home/vr"));
+        assert_eq!(original.env("XR_RUNTIME_JSON"), Some("/x.json"), "the original is untouched");
     }
 
     #[test]

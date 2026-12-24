@@ -11,6 +11,7 @@ pub mod fix;
 #[cfg(any(test, feature = "fixture"))]
 pub mod fixture;
 pub mod host;
+pub mod live;
 pub mod recipe;
 pub mod render;
 pub mod system;

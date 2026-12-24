@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/vinux-core", "crates/vinux-gui", "crates/vinux"]
+members = ["crates/vinux-core", "crates/vinux-gui", "crates/vinux-xr", "crates/vinux"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +10,8 @@ repository = "https://github.com/devscafecommunity/vinux"
 
 [workspace.dependencies]
 vinux-core = { path = "crates/vinux-core" }
+vinux-xr = { path = "crates/vinux-xr" }
+openxr = { version = "0.23", default-features = false, features = ["loaded"] }
 vinux-gui = { path = "crates/vinux-gui" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

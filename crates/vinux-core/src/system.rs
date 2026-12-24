@@ -112,6 +112,11 @@ fn openxr_manifest_candidates(host: &Host) -> Vec<PathBuf> {
     host.env("XR_RUNTIME_JSON").map(PathBuf::from).into_iter().chain(manifests).collect()
 }
 
+/// The manifest of the runtime that is selected right now, if any.
+pub fn selected_openxr_manifest(host: &Host) -> Option<PathBuf> {
+    openxr_manifest_candidates(host).into_iter().find(|path| host.is_file(path))
+}
+
 /// A library path with a directory part is relative to the manifest's real
 /// location; a bare file name is left for the dynamic linker to find.
 fn library_is_missing(host: &Host, manifest: &Path, library: &Path) -> bool {
@@ -135,7 +140,7 @@ fn read_runtime(host: &Host, manifest: &Path) -> Result<String, String> {
 
 fn openxr_runtime(host: &Host) -> Finding {
     let finding = |status, detail: String| Finding::new("openxr-runtime", "OpenXR runtime", status, detail);
-    let Some(manifest) = openxr_manifest_candidates(host).into_iter().find(|path| host.is_file(path)) else {
+    let Some(manifest) = selected_openxr_manifest(host) else {
         return no_openxr_runtime(host, finding);
     };
 

@@ -1,0 +1,20 @@
+[package]
+name = "vinux-xr"
+description = "Watches an OpenXR runtime from outside, for vinux live"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+vinux-core.workspace = true
+openxr.workspace = true
+thiserror.workspace = true
+
+# The one crate that talks to C: `raw.rs` opts out of the ban on unsafe code,
+# nothing else may.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
