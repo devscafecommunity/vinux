@@ -7,6 +7,7 @@ use iced::{Element, Subscription, Task, Theme};
 use vinux_core::doctor::{self, Report};
 use vinux_core::fix::{self, Applied, Outcome, Plan, Prompt, Request};
 use vinux_core::recipe::Mode;
+use vinux_core::tools::{self, Tool, Tools};
 use vinux_core::{Host, render, run};
 
 use crate::feed::{Feed, Source};
@@ -34,12 +35,21 @@ pub struct Scan {
     pub wayvr: Option<vinux_core::wayvr::State>,
     /// Why WayVR could not be opened right now.
     pub wayvr_blocked: Option<String>,
+    /// The tools the user keeps for the plugged-in headset.
+    pub tools: Vec<Tool>,
+    /// Tools in the user's file that were skipped, with the reason.
+    pub tool_errors: Vec<String>,
 }
 
 impl Scan {
     pub fn of(host: &Host) -> Self {
+        let report = doctor::run(host);
+        let declared = Tools::load(host);
+        let headset = report.headsets.first().map(|headset| headset.id.as_str());
+        let tools =
+            headset.map_or_else(Vec::new, |id| declared.for_device(id).into_iter().cloned().collect());
         Self {
-            report: doctor::run(host),
+            report,
             plan: fix::plan(host),
             applied: fix::journal(host),
             session: run::running(host),
@@ -49,6 +59,8 @@ impl Scan {
             wayvr_blocked: vinux_core::wayvr::check(host, run::running(host).is_some())
                 .err()
                 .map(|blocked| blocked.to_string()),
+            tools,
+            tool_errors: declared.errors,
         }
     }
 }
@@ -179,6 +191,10 @@ pub enum Message {
     Wayvr(wayvr::Message),
     /// WayVR was asked to close, or could not be.
     WayvrCloseAsked(Result<(), String>),
+    /// Start one of the plugged-in headset's tools, by its id.
+    OpenTool(String),
+    /// A tool, by its name, was started or could not be.
+    ToolOpened(String, Result<(), String>),
 }
 
 /// Looks at the machine off the UI thread.
@@ -290,6 +306,8 @@ impl App {
             Message::Recenter => self.recenter(),
             Message::StopAsked(asked) => self.stop_asked(asked),
             Message::RecenterAsked(asked) => self.recenter_asked(asked),
+            Message::OpenTool(id) => self.open_tool(&id),
+            Message::ToolOpened(name, opened) => self.tool_opened(name, opened),
             Message::Wayvr(message) => self.open_wayvr(message),
             Message::WayvrCloseAsked(asked) => self.wayvr_close_asked(asked),
         }
@@ -438,6 +456,25 @@ impl App {
         self.notice = Some(match asked {
             Ok(()) => Notice { good: true, title: "Recentred.".to_owned(), details: Vec::new() },
             Err(why) => Notice { good: false, title: "Could not recentre.".to_owned(), details: vec![why] },
+        });
+        Task::none()
+    }
+
+    /// Starts one of the plugged-in headset's tools. Anything else, like a
+    /// tool for another headset, is ignored.
+    fn open_tool(&mut self, id: &str) -> Task<Message> {
+        let tool = self.scan.as_ref().and_then(|scan| scan.tools.iter().find(|tool| tool.id == id));
+        let Some(tool) = tool.cloned() else { return Task::none() };
+        let host = self.host.clone();
+        let name = tool.name.clone();
+        let open = async move { tools::open(&host, &tool).map_err(|error| error.to_string()) };
+        Task::perform(open, move |opened| Message::ToolOpened(name.clone(), opened))
+    }
+
+    fn tool_opened(&mut self, name: String, opened: Result<(), String>) -> Task<Message> {
+        self.notice = Some(match opened {
+            Ok(()) => Notice { good: true, title: format!("Opened {name}."), details: Vec::new() },
+            Err(why) => Notice { good: false, title: format!("Could not open {name}."), details: vec![why] },
         });
         Task::none()
     }
@@ -1307,6 +1344,119 @@ mod tests {
             app.notice.as_ref().map(|notice| (notice.good, notice.title.as_str())),
             Some((true, "Recentred."))
         );
+    }
+
+    // ---- Tools -------------------------------------------------------------
+
+    const TOOLS: &str = r#"
+        [[tool]]
+        id = "wmr-tuner"
+        device = "hp-vr1000"
+        name = "WMR tuner"
+        description = "Recalibrate the gyros and line the controllers up with the headset."
+        command = ["~/wmr-vr-tuner/start-preview.sh", "--calibrate"]
+
+        [[tool]]
+        id = "index-tool"
+        device = "valve-index"
+        name = "Index tool"
+        description = "For another headset."
+        command = ["/usr/bin/true"]
+    "#;
+
+    const TUNER: &str = "/home/vr/wmr-vr-tuner/start-preview.sh";
+
+    /// A machine that can run VR, whose user keeps a tuner for the headset.
+    fn with_tuner(tree: &Tree) {
+        fixture::hp_vr1000_ready(tree);
+        tree.file("/home/vr/.config/vinux/tools.toml", TOOLS);
+        tree.executable(TUNER, "#!/bin/sh\necho \"$@\" > \"$0.ran\"\n");
+    }
+
+    #[test]
+    fn the_tools_card_offers_the_headsets_own_tools() {
+        let app = app_after(scan_of(with_tuner), [Message::Go(Page::Session)]);
+        let mut ui = window(&app);
+
+        assert!(ui.find("Tools").is_ok());
+        assert!(ui.find("Recalibrate the gyros and line the controllers up with the headset.").is_ok());
+        assert!(ui.find("Open Index tool").is_err(), "a tool for another headset is not offered");
+        assert!(matches!(
+            clicked(&app, "Open WMR tuner").as_slice(),
+            [Message::OpenTool(id)] if id == "wmr-tuner"
+        ));
+    }
+
+    #[test]
+    fn without_tools_there_is_no_tools_card() {
+        let app = app_after(runnable_scan(), [Message::Go(Page::Session)]);
+
+        assert!(window(&app).find("Tools").is_err());
+    }
+
+    #[test]
+    fn a_tool_that_was_skipped_is_shown_with_the_reason() {
+        let broken = |tree: &Tree| {
+            fixture::hp_vr1000_ready(tree);
+            tree.file(
+                "/home/vr/.config/vinux/tools.toml",
+                &TOOLS.replace("~/wmr-vr-tuner/start-preview.sh", "start-preview.sh"),
+            );
+        };
+        let app = app_after(scan_of(broken), [Message::Go(Page::Session)]);
+        let mut ui = window(&app);
+
+        assert!(ui.find("Tools").is_ok());
+        assert!(
+            ui.find(
+                "Skipped: /home/vr/.config/vinux/tools.toml: tool `wmr-tuner`: its program must be a full path, \
+                 like `/usr/bin/tuner` or `~/bin/tuner`"
+            )
+            .is_ok()
+        );
+        assert!(ui.find("Open WMR tuner").is_err());
+    }
+
+    #[test]
+    fn opening_a_tool_starts_it_and_says_so() {
+        let (dir, mut app) = app_on(with_tuner);
+
+        drive(&mut app, Message::OpenTool("wmr-tuner".into()));
+
+        assert_eq!(
+            app.notice.as_ref().map(|notice| (notice.good, notice.title.as_str())),
+            Some((true, "Opened WMR tuner."))
+        );
+        let ran = dir.path().join("home/vr/wmr-vr-tuner/start-preview.sh.ran");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !ran.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(std::fs::read_to_string(ran).unwrap(), "--calibrate\n");
+    }
+
+    #[test]
+    fn a_tool_that_could_not_be_started_is_reported() {
+        let missing = |tree: &Tree| {
+            fixture::hp_vr1000_ready(tree);
+            tree.file("/home/vr/.config/vinux/tools.toml", TOOLS);
+        };
+        let (_dir, mut app) = app_on(missing);
+
+        drive(&mut app, Message::OpenTool("wmr-tuner".into()));
+
+        let notice = app.notice.as_ref().expect("a notice");
+        assert_eq!((notice.good, notice.title.as_str()), (false, "Could not open WMR tuner."));
+        assert!(notice.details[0].contains("start-preview.sh could not be started"), "{:?}", notice.details);
+    }
+
+    #[test]
+    fn only_the_plugged_in_headsets_tools_can_be_opened() {
+        let (_dir, mut app) = app_on(with_tuner);
+
+        assert!(run(app.update(Message::OpenTool("index-tool".into()))).is_empty());
+        assert!(run(app.update(Message::OpenTool("nothing".into()))).is_empty());
+        assert!(app.notice.is_none());
     }
 
     // ---- WayVR -------------------------------------------------------------

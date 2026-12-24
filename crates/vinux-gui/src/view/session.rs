@@ -3,6 +3,7 @@
 use iced::widget::{button, column, container, row, scrollable, space, text};
 use iced::{Alignment, Color, Fill, Font};
 use vinux_core::recipe::Mode;
+use vinux_core::tools::Tool;
 
 use super::widgets::{BOLD, El, SEMIBOLD, action, card, dim, section_title};
 use crate::app::{Message, Scan};
@@ -138,6 +139,34 @@ fn windows_card<'a>(status: &WayvrStatus<'_>) -> El<'a> {
     card(row![words.width(Fill), wayvr_control(status)].spacing(16).align_y(Alignment::Center))
 }
 
+/// One tool the user keeps for the headset, with a button to open it.
+fn tool_row(tool: &Tool) -> El<'_> {
+    let words = column![text(&tool.name).size(14).font(SEMIBOLD), dim(&tool.description)].spacing(4);
+    row![
+        words.width(Fill),
+        action(format!("Open {}", tool.name), style::primary, Some(Message::OpenTool(tool.id.clone())))
+    ]
+    .spacing(16)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// The card for the user's own tools for this headset, like a tuner. It is
+/// left out when there is nothing to show.
+fn tools_card(scan: &Scan) -> Option<El<'_>> {
+    if scan.tools.is_empty() && scan.tool_errors.is_empty() {
+        return None;
+    }
+    let tools = scan.tools.iter().map(tool_row);
+    let skipped = scan.tool_errors.iter().map(|error| warning(format!("Skipped: {error}")));
+    Some(card(column![section_title("Tools")].extend(tools).extend(skipped).spacing(14)))
+}
+
+/// A line about something that went wrong, in the warning colour.
+fn warning<'a>(body: String) -> El<'a> {
+    text(body).size(13).color(style::WARN).into()
+}
+
 pub fn view<'a>(
     scan: &'a Scan,
     session: &'a Session,
@@ -145,6 +174,7 @@ pub fn view<'a>(
     wayvr: &WayvrStatus<'_>,
 ) -> El<'a> {
     column![status_card(status, session, None), windows_card(wayvr)]
+        .extend(tools_card(scan))
         .push(modes(scan, session))
         .push(output(session))
         .spacing(16)
