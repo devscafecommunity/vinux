@@ -6,6 +6,7 @@
 mod fix;
 mod live;
 mod output;
+mod recenter;
 mod run;
 mod wayvr;
 
@@ -100,6 +101,13 @@ enum Command {
     },
     /// Stop the session `vinux run` or the app started.
     Stop,
+    /// Move the runtime's local spaces to where the headset is right now.
+    ///
+    /// For when the view has drifted: taking the headset off and putting it
+    /// back on, or lying down, loses the original centre. Needs a VR session
+    /// already running and Monado's libmonado alongside it; SteamVR games
+    /// and other runtimes have no equivalent through vinux yet.
+    Recenter,
     /// Open WayVR with the layout you locked in, on top of the VR session
     /// that is running.
     ///
@@ -126,6 +134,7 @@ fn main() -> ExitCode {
         Some(Command::Live { json, verbose, window: false }) => live::live(live::Options { json, verbose }),
         Some(Command::Run { mode, json }) => run::run(&run::Options { mode, json }),
         Some(Command::Stop) => run::stop(),
+        Some(Command::Recenter) => recenter::recenter(),
         Some(Command::Wayvr { close: false }) => wayvr::open(),
         Some(Command::Wayvr { close: true }) => wayvr::close(),
         Some(Command::Privileged { request }) => fix::privileged(&request),
