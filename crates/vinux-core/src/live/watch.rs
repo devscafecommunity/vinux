@@ -53,7 +53,7 @@ pub fn choose(host: &Host) -> Choice {
 
 /// What the environment lacks before the OpenXR loader can be used: the
 /// runtime to load, when vinux has to choose it, and, when `quiet`, the
-/// variables in [`QUIET`]. Empty when the process can go ahead as it is.
+/// variables that keep the client library from logging. Empty when the process can go ahead as it is.
 ///
 /// The loader and the runtime read the environment directly, so it can only
 /// be completed by starting the process again.

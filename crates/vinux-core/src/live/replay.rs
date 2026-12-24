@@ -136,4 +136,13 @@ mod tests {
 
         assert_eq!(delays(&records), [0.0, 0.0, 1.0, 0.0, 0.0, 0.5, 0.0]);
     }
+
+    #[test]
+    fn the_first_frame_after_a_reconnect_comes_at_once_even_if_its_clock_is_ahead() {
+        // Two recordings glued together: the second one's clock says nothing
+        // about how long after the first it was made.
+        let records = [hello(), frame(1.0), hello(), frame(60.0), frame(60.5)];
+
+        assert_eq!(delays(&records), [0.0, 0.0, 0.0, 0.0, 0.5]);
+    }
 }

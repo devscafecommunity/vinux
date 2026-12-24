@@ -24,5 +24,9 @@ tempfile.workspace = true
 name = "fixture"
 required-features = ["fixture"]
 
+[[example]]
+name = "live_session"
+required-features = ["fixture"]
+
 [lints]
 workspace = true

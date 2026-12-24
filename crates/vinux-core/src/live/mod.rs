@@ -14,7 +14,7 @@ mod watch;
 pub use angles::yaw_pitch_roll;
 pub use monitor::{Event, Monitor, What};
 pub use stream::{DecodeError, FORMAT, decode, encode};
-pub use text::Printer;
+pub use text::{Printer, signed};
 pub use watch::{CHOSEN_ENV, Choice, RUNTIME_ENV, choose, manifest, missing_environment};
 
 use serde::{Deserialize, Serialize};
@@ -54,6 +54,20 @@ pub enum Space {
     /// Origin where the headset was when the runtime started.
     Local,
 }
+
+impl Space {
+    /// The origin in words, to finish "metres from ...".
+    pub const fn origin(self) -> &'static str {
+        match self {
+            Self::Stage => "the middle of the floor",
+            Self::Local => "where the headset started",
+        }
+    }
+}
+
+/// What a user has to know when [`Hello::tracks_position`] is false.
+pub const ROTATION_ONLY: &str =
+    "The runtime tracks rotation only: positions are a fixed guess, not where things are.";
 
 /// One sample of every device, taken at the same moment.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

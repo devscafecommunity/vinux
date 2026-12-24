@@ -1,7 +1,7 @@
 //! The live stream as text, for `vinux live` in a terminal.
 
 use super::angles::yaw_pitch_roll;
-use super::{Device, Frame, Hello, Monitor, Record, Space, State, Status};
+use super::{Device, Frame, Hello, Monitor, ROTATION_ONLY, Record, State, Status};
 
 /// Seconds between two printed frames. The stream itself is much faster.
 const PRINT_EVERY: f64 = 1.0;
@@ -48,16 +48,12 @@ impl Printer {
 }
 
 fn opening(hello: &Hello) -> String {
-    let origin = match hello.space {
-        Space::Stage => "the middle of the floor",
-        Space::Local => "where the headset started",
-    };
-    let rotation_only = (!hello.tracks_position)
-        .then_some("The runtime tracks rotation only: positions are a fixed guess, not where things are.\n");
+    let rotation_only = (!hello.tracks_position).then(|| format!("{ROTATION_ONLY}\n"));
     format!(
-        "Watching {} {}. Positions are in metres from {origin}.\n{}",
+        "Watching {} {}. Positions are in metres from {}.\n{}",
         hello.runtime,
         hello.runtime_version,
+        hello.space.origin(),
         rotation_only.unwrap_or_default()
     )
 }
@@ -70,14 +66,26 @@ fn closing(status: &Status) -> String {
     format!("{state} {}\n", status.detail)
 }
 
+/// `value` with its sign and `decimals` places. A value that rounds to zero
+/// is `+0.0`, whichever side of zero it was on.
+pub fn signed(value: f32, decimals: usize) -> String {
+    let text = format!("{value:+.decimals$}");
+    let is_zero = text.bytes().all(|byte| matches!(byte, b'+' | b'-' | b'0' | b'.'));
+    if is_zero { format!("{:+.decimals$}", 0.0) } else { text }
+}
+
 /// One device: name, position, angles, and what the runtime is unsure of.
 fn device_line(device: &Device, name_width: usize) -> String {
-    let position = device
-        .position
-        .map_or_else(|| "no position".to_owned(), |[x, y, z]| format!("{x:+.2} {y:+.2} {z:+.2} m"));
+    let position = device.position.map_or_else(
+        || "no position".to_owned(),
+        |position| format!("{} m", position.map(|metres| signed(metres, 2)).join(" ")),
+    );
     let rotation = device.orientation.map(yaw_pitch_roll).map_or_else(
         || "no rotation".to_owned(),
-        |[yaw, pitch, roll]| format!("yaw {yaw:>+6.1}  pitch {pitch:>+6.1}  roll {roll:>+6.1}"),
+        |angles| {
+            let [yaw, pitch, roll] = angles.map(|degrees| signed(degrees, 1));
+            format!("yaw {yaw:>6}  pitch {pitch:>6}  roll {roll:>6}")
+        },
     );
     let unsure = [
         (device.position.is_some() && !device.position_tracked, "position not tracked"),
@@ -92,7 +100,18 @@ fn device_line(device: &Device, name_width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::live::FORMAT;
+
+    #[test]
+    fn numbers_carry_their_sign_and_zero_is_never_negative() {
+        assert_eq!(signed(1.234, 2), "+1.23");
+        assert_eq!(signed(-0.25, 1), "-0.2");
+        assert_eq!(signed(-0.26, 1), "-0.3");
+        assert_eq!(signed(0.0, 2), "+0.00");
+        assert_eq!(signed(-0.0, 2), "+0.00");
+        assert_eq!(signed(-0.004, 2), "+0.00", "it rounds to zero, so it is zero");
+        assert_eq!(signed(-0.006, 2), "-0.01");
+    }
+    use crate::live::{FORMAT, Space};
 
     fn hello(space: Space, tracks_position: bool) -> Record {
         Record::Hello(Hello {

@@ -14,12 +14,13 @@ vinux-xr = { path = "crates/vinux-xr" }
 openxr = { version = "0.23", default-features = false, features = ["loaded"] }
 vinux-gui = { path = "crates/vinux-gui" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# float_roundtrip: a recording read back is exactly what was written.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 toml = "1"
 thiserror = "2"
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["event", "fs", "process"] }
 clap = { version = "4", features = ["derive"] }
-iced = { version = "0.14", features = ["tokio"] }
+iced = { version = "0.14", features = ["tokio", "canvas"] }
 iced_test = "0.14"
 tempfile = "3"
 
