@@ -16,6 +16,7 @@ vinux-gui.workspace = true
 vinux-xr.workspace = true
 clap.workspace = true
 rustix.workspace = true
+signal-hook = "0.4.6"
 
 [dev-dependencies]
 vinux-core = { workspace = true, features = ["fixture"] }

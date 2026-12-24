@@ -1,18 +1,17 @@
 //! `vinux live`: watch where the runtime says every device is, or play a
 //! recording of that.
 
-use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
-
 use vinux_core::Host;
 use vinux_core::live::replay::{self, REPLAY_ENV};
 use vinux_core::live::{self, Printer, Record, State, Status};
 use vinux_xr::{Error, Observer};
+
+use crate::output::{self, Closed, still_read};
 
 /// Exit status for a recording that cannot be played.
 const UNPLAYABLE: u8 = 2;
@@ -25,9 +24,6 @@ const CAPTURED: &str =
     "A captured machine has no runtime to watch. Point VINUX_REPLAY at a recording to play one.";
 const COMING_BACK: &str = "Waiting for it to come back.";
 
-/// Standard output is gone: whoever was reading has left.
-struct Closed;
-
 /// Where the stream goes: JSON Lines for programs, text for people.
 struct Sink {
     json: bool,
@@ -39,8 +35,7 @@ struct Sink {
 impl Sink {
     fn write(&mut self, record: &Record) -> Result<(), Closed> {
         let text = if self.json { live::encode(record) + "\n" } else { self.printer.feed(record) };
-        let mut out = std::io::stdout().lock();
-        out.write_all(text.as_bytes()).and_then(|()| out.flush()).map_err(|_| Closed)
+        output::write(&text)
     }
 
     fn frames(&mut self, record: &Record) -> Result<(), Closed> {
@@ -110,18 +105,6 @@ fn restart_with(environment: Vec<(String, String)>, verbose: bool) -> std::io::E
     };
     let stderr = if verbose { Stdio::inherit() } else { Stdio::null() };
     Command::new(program).args(std::env::args_os().skip(1)).envs(environment).stderr(stderr).exec()
-}
-
-/// Fails once whoever was reading standard output has gone. A write finds
-/// that out by itself; this is for the stretches with nothing to write, such
-/// as waiting for a runtime, which would otherwise go on for ever.
-fn still_read() -> Result<(), Closed> {
-    let stdout = std::io::stdout();
-    let mut watched = [PollFd::new(&stdout, PollFlags::empty())];
-    // A pipe whose reader has gone reports an error without being asked.
-    let _ = poll(&mut watched, Some(&Timespec::default()));
-    let gone = watched[0].revents().intersects(PollFlags::ERR | PollFlags::HUP);
-    if gone { Err(Closed) } else { Ok(()) }
 }
 
 /// Watches the runtime until nobody reads any more, waiting for it to start

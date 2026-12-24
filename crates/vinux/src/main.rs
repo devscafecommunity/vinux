@@ -5,6 +5,8 @@
 
 mod fix;
 mod live;
+mod output;
+mod run;
 
 use std::io::IsTerminal;
 use std::process::ExitCode;
@@ -80,6 +82,23 @@ enum Command {
         #[arg(long, conflicts_with_all = ["json", "verbose"])]
         window: bool,
     },
+    /// Start a VR session: the runtime, the way the headset's recipe says.
+    ///
+    /// Starts the runtime in one of the headset's modes, selects it as the
+    /// OpenXR runtime so applications find it, and stays until you press
+    /// Ctrl+C or run `vinux stop`. Stopping puts the runtime selection back
+    /// as it was. Exits with 1 when the session could not start or ended by
+    /// itself, and with 3 when no known headset is plugged in.
+    Run {
+        /// One of the headset's modes, by id. Without it, the first one.
+        #[arg(long)]
+        mode: Option<String>,
+        /// Print what happens as JSON Lines.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop the session `vinux run` or the app started.
+    Stop,
     /// Serves one request with administrator rights. Started by `fix` and
     /// `revert`; not meant to be run by hand.
     #[command(hide = true)]
@@ -94,6 +113,8 @@ fn main() -> ExitCode {
         Some(Command::Revert { yes }) => fix::revert(yes),
         Some(Command::Live { window: true, .. }) => app(Start::Live),
         Some(Command::Live { json, verbose, window: false }) => live::live(live::Options { json, verbose }),
+        Some(Command::Run { mode, json }) => run::run(&run::Options { mode, json }),
+        Some(Command::Stop) => run::stop(),
         Some(Command::Privileged { request }) => fix::privileged(&request),
     }
 }
