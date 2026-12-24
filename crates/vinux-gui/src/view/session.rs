@@ -44,27 +44,38 @@ pub fn summary(status: &Status<'_>, session: &Session) -> Summary {
     Summary { tint, headline, lines }
 }
 
-/// The one thing to do about VR: start it or stop it. Disabled while
-/// neither is possible.
-pub fn control<'a>(status: &Status<'_>) -> El<'a> {
+/// The one thing to do about VR: start it or stop it, or stop the runtime
+/// that runs outside vinux and keeps it from starting. Disabled while none
+/// is possible.
+pub fn control<'a>(status: &Status<'_>, stray: Option<&str>) -> El<'a> {
     let send = |message| Some(Message::Session(message));
     if status.can_stop() {
         return action("Stop VR", style::tool, send(session::Message::Stop));
+    }
+    if let (Status::Blocked(_), Some(program)) = (status, stray) {
+        return action(format!("Stop {program}"), style::primary, Some(Message::StopStray));
     }
     action("Start VR", style::primary, status.can_start().then(|| send(session::Message::Start)).flatten())
 }
 
 /// The card that says what VR is doing, with the button to change it.
-pub fn status_card<'a>(status: &Status<'_>, session: &Session, title: Option<&'a str>) -> El<'a> {
+pub fn status_card<'a>(
+    status: &Status<'_>,
+    session: &Session,
+    title: Option<&'a str>,
+    stray: Option<&str>,
+) -> El<'a> {
     let summary = summary(status, session);
     let light = container(space().width(14).height(14)).style(style::swatch(summary.tint));
     let title = title.map(|title| text(title).size(13).color(style::TEXT_DIM).into());
     let lines = summary.lines.into_iter().map(|line| text(line).size(13).color(style::TEXT_DIM).into());
     let words = column(title).push(text(summary.headline).size(22).font(BOLD)).extend(lines).spacing(5);
     let buttons: El<'a> = if status.can_recenter() {
-        row![action("Recentre", style::tool, Some(Message::Recenter)), control(status)].spacing(10).into()
+        row![action("Recentre", style::tool, Some(Message::Recenter)), control(status, stray)]
+            .spacing(10)
+            .into()
     } else {
-        control(status)
+        control(status, stray)
     };
 
     container(row![light, words.width(Fill), buttons].spacing(16).align_y(Alignment::Center))
@@ -173,7 +184,7 @@ pub fn view<'a>(
     status: &Status<'_>,
     wayvr: &WayvrStatus<'_>,
 ) -> El<'a> {
-    column![status_card(status, session, None), windows_card(wayvr)]
+    column![status_card(status, session, None, scan.stray.as_deref()), windows_card(wayvr)]
         .extend(tools_card(scan))
         .push(modes(scan, session))
         .push(output(session))

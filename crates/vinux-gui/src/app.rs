@@ -31,6 +31,9 @@ pub struct Scan {
     pub modes: Vec<Mode>,
     /// Why a session could not start right now.
     pub blocked: Option<String>,
+    /// The program of a runtime running outside any vinux session, which
+    /// is what stands in the way. vinux can stop it.
+    pub stray: Option<String>,
     /// WayVR vinux opened, whoever started it.
     pub wayvr: Option<vinux_core::wayvr::State>,
     /// Why WayVR could not be opened right now.
@@ -48,13 +51,19 @@ impl Scan {
         let headset = report.headsets.first().map(|headset| headset.id.as_str());
         let tools =
             headset.map_or_else(Vec::new, |id| declared.for_device(id).into_iter().cloned().collect());
+        let blocked = run::plan(host, None).err();
+        let stray = match &blocked {
+            Some(run::Blocked::RuntimeRunning { program, .. }) => Some(program.clone()),
+            _ => None,
+        };
         Self {
             report,
             plan: fix::plan(host),
             applied: fix::journal(host),
             session: run::running(host),
             modes: run::available_modes(host),
-            blocked: run::plan(host, None).err().map(|blocked| blocked.to_string()),
+            blocked: blocked.map(|blocked| blocked.to_string()),
+            stray,
             wayvr: vinux_core::wayvr::running(host),
             wayvr_blocked: vinux_core::wayvr::check(host, run::running(host).is_some())
                 .err()
@@ -191,6 +200,10 @@ pub enum Message {
     Wayvr(wayvr::Message),
     /// WayVR was asked to close, or could not be.
     WayvrCloseAsked(Result<(), String>),
+    /// Stop the runtime that runs outside any vinux session.
+    StopStray,
+    /// The stray runtime, by its program, was stopped, or could not be.
+    StrayStopped(String, Result<usize, String>),
     /// Start one of the plugged-in headset's tools, by its id.
     OpenTool(String),
     /// A tool, by its name, was started or could not be.
@@ -306,6 +319,8 @@ impl App {
             Message::Recenter => self.recenter(),
             Message::StopAsked(asked) => self.stop_asked(asked),
             Message::RecenterAsked(asked) => self.recenter_asked(asked),
+            Message::StopStray => self.stop_stray(),
+            Message::StrayStopped(program, stopped) => self.stray_stopped(program, stopped),
             Message::OpenTool(id) => self.open_tool(&id),
             Message::ToolOpened(name, opened) => self.tool_opened(name, opened),
             Message::Wayvr(message) => self.open_wayvr(message),
@@ -458,6 +473,36 @@ impl App {
             Err(why) => Notice { good: false, title: "Could not recentre.".to_owned(), details: vec![why] },
         });
         Task::none()
+    }
+
+    /// Stops the runtime that keeps a session from starting, when one runs
+    /// outside any vinux session. Nothing else is stopped from here.
+    fn stop_stray(&mut self) -> Task<Message> {
+        let Some(program) = self.scan.as_ref().and_then(|scan| scan.stray.clone()) else {
+            return Task::none();
+        };
+        let host = self.host.clone();
+        let named = program.clone();
+        let stop = async move {
+            run::stop_strays(&host, &named, run::GRACE)
+                .map(|stopped| stopped.len())
+                .map_err(|error| error.to_string())
+        };
+        Task::perform(stop, move |stopped| Message::StrayStopped(program.clone(), stopped))
+    }
+
+    fn stray_stopped(&mut self, program: String, stopped: Result<usize, String>) -> Task<Message> {
+        self.notice = Some(match stopped {
+            Ok(count) => Notice {
+                good: true,
+                title: format!("Stopped {program}."),
+                details: vec![format!("{} stopped.", counted(count, "process", "processes"))],
+            },
+            Err(why) => {
+                Notice { good: false, title: format!("Could not stop {program}."), details: vec![why] }
+            }
+        });
+        scan(&self.host)
     }
 
     /// Starts one of the plugged-in headset's tools. Anything else, like a
@@ -1457,6 +1502,96 @@ mod tests {
         assert!(run(app.update(Message::OpenTool("index-tool".into()))).is_empty());
         assert!(run(app.update(Message::OpenTool("nothing".into()))).is_empty());
         assert!(app.notice.is_none());
+    }
+
+    // ---- A runtime left running outside vinux -------------------------------
+
+    /// A machine that could run VR but for a `monado-service` with id `pid`.
+    fn with_stray(dir: &std::path::Path, pid: u32) -> Host {
+        let tree = Tree::new(dir);
+        let host = runnable(&tree);
+        tree.file(&format!("/proc/{pid}/comm"), "monado-service\n");
+        host
+    }
+
+    #[test]
+    fn a_runtime_running_outside_vinux_can_be_stopped_from_the_overview() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app_after(Scan::of(&with_stray(dir.path(), 4242)), [Message::Go(Page::Home)]);
+        let mut ui = window(&app);
+
+        assert!(ui.find("VR cannot start yet").is_ok());
+        assert!(
+            ui.find("A VR runtime is already running outside vinux (monado-service, process 4242).").is_ok()
+        );
+        assert!(matches!(clicked(&app, "Stop monado-service").as_slice(), [Message::StopStray]));
+        assert!(ui.find("Start VR").is_err(), "stopping it is the one thing to do");
+    }
+
+    #[test]
+    fn nothing_is_offered_to_stop_when_something_else_stands_in_the_way() {
+        let app = app_after(scan_of(fixture::hp_vr1000_fresh), [Message::Go(Page::Home)]);
+
+        assert_eq!(app.scan.as_ref().unwrap().stray, None);
+        assert!(window(&app).find("Stop monado-service").is_err());
+        let mut idle = home_after([]);
+        assert!(run(idle.update(Message::StopStray)).is_empty(), "nothing stray, nothing to stop");
+    }
+
+    #[test]
+    fn stopping_the_stray_runtime_says_so_and_looks_again() {
+        let mut runtime = std::process::Command::new("sh")
+            .args(["-c", "trap 'exit 0' TERM; for _ in $(seq 400); do sleep 0.05; done"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let pid = runtime.id();
+        let reaper = std::thread::spawn(move || runtime.wait().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::on(with_stray(dir.path(), pid));
+        drive(&mut app, Message::Rescan);
+
+        let task = app.update(Message::StopStray);
+
+        let after = run(task);
+        assert!(
+            matches!(after.as_slice(), [Message::StrayStopped(program, Ok(1))] if program == "monado-service")
+        );
+        assert_eq!(reaper.join().unwrap().code(), Some(0), "it was asked to stop, and did");
+        let next = run(app.update(after.into_iter().next().unwrap()));
+        assert_eq!(
+            app.notice.as_ref().map(|notice| (notice.good, notice.title.as_str(), notice.details.clone())),
+            Some((true, "Stopped monado-service.", vec!["1 process stopped.".to_owned()]))
+        );
+        assert!(next.iter().any(|message| matches!(message, Message::Scanned(_))), "it looks again");
+    }
+
+    #[test]
+    fn the_runtime_of_a_session_that_is_stopping_is_not_offered_as_stray() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App { program: Some("/usr/bin/vinux".into()), ..home_after([]) };
+        let _ = app.update(vr(session::Message::Start));
+        let _ = app.update(said(&Event::Ready { seconds: 0.9 }));
+        let _ = app.update(vr(session::Message::Stop));
+        assert_eq!(app.session.phase, Phase::Stopping);
+
+        // While it shuts down, its runtime is still there for a scan to find.
+        let _ = app.update(Message::Scanned(Box::new(Scan::of(&with_stray(dir.path(), 4242)))));
+
+        assert!(window(&app).find("Stop monado-service").is_err(), "its own runtime is not a stray");
+    }
+
+    #[test]
+    fn a_stray_that_could_not_be_stopped_is_reported() {
+        let mut app = home_after([]);
+
+        let _ =
+            app.update(Message::StrayStopped("monado-service".into(), Err("Operation not permitted".into())));
+
+        assert_eq!(notice_title(&app), Some("Could not stop monado-service."));
     }
 
     // ---- WayVR -------------------------------------------------------------

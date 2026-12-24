@@ -60,7 +60,7 @@ pub fn view<'a>(scan: &'a Scan, session: &'a Session, status: &Status<'_>) -> El
     );
 
     column![
-        status_card(status, session, Some(headset(&scan.report))),
+        status_card(status, session, Some(headset(&scan.report)), scan.stray.as_deref()),
         row![doctor_tile(&scan.report), live, session_tile].spacing(16),
     ]
     .spacing(16)
