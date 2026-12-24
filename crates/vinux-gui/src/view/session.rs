@@ -8,6 +8,7 @@ use super::widgets::{BOLD, El, SEMIBOLD, action, card, dim, section_title};
 use crate::app::{Message, Scan};
 use crate::session::{self, Session, Status};
 use crate::style;
+use crate::wayvr::{self, Status as WayvrStatus};
 
 /// Height of the runtime's output before it scrolls.
 const LOG_HEIGHT: f32 = 320.0;
@@ -100,8 +101,45 @@ fn output(session: &Session) -> El<'_> {
     card(column![section_title("Runtime output"), log].spacing(12))
 }
 
-pub fn view<'a>(scan: &'a Scan, session: &'a Session, status: &Status<'_>) -> El<'a> {
-    column![status_card(status, session, None)]
+/// What WayVR is doing, in a colour and a sentence.
+fn wayvr_summary(status: &WayvrStatus<'_>) -> (Color, String) {
+    match status {
+        WayvrStatus::Closed => (style::TEXT_FAINT, "Closed".to_owned()),
+        WayvrStatus::Blocked(why) => (style::WARN, (*why).to_owned()),
+        WayvrStatus::Opening => (style::INFO, "Opening…".to_owned()),
+        WayvrStatus::Open | WayvrStatus::OpenElsewhere => (style::OK, "Open".to_owned()),
+        WayvrStatus::Closing => (style::INFO, "Closing…".to_owned()),
+        WayvrStatus::Failed(why) => (style::FAIL, (*why).to_owned()),
+    }
+}
+
+fn wayvr_control<'a>(status: &WayvrStatus<'_>) -> El<'a> {
+    let send = |message| Some(Message::Wayvr(message));
+    if status.can_close() {
+        return action("Close WayVR", style::tool, send(wayvr::Message::Close));
+    }
+    action("Open WayVR", style::primary, status.can_open().then(|| send(wayvr::Message::Open)).flatten())
+}
+
+/// The card for putting the desktop's windows into the headset.
+fn windows_card<'a>(status: &WayvrStatus<'_>) -> El<'a> {
+    let (tint, line) = wayvr_summary(status);
+    let light = container(space().width(10).height(10)).style(style::swatch(tint));
+    let words =
+        row![light, text("WayVR").size(14).font(SEMIBOLD), text(line).size(13).color(style::TEXT_DIM)]
+            .spacing(10)
+            .align_y(Alignment::Center);
+
+    card(row![words.width(Fill), wayvr_control(status)].spacing(16).align_y(Alignment::Center))
+}
+
+pub fn view<'a>(
+    scan: &'a Scan,
+    session: &'a Session,
+    status: &Status<'_>,
+    wayvr: &WayvrStatus<'_>,
+) -> El<'a> {
+    column![status_card(status, session, None), windows_card(wayvr)]
         .push(modes(scan, session))
         .push(output(session))
         .spacing(16)

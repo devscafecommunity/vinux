@@ -10,7 +10,7 @@ use vinux_core::recipe::Mode;
 use vinux_core::{Host, render, run};
 
 use crate::feed::{Feed, Source};
-use crate::{live, session, style, view};
+use crate::{live, session, style, view, wayvr};
 
 /// How often the machine is checked again, so plugging a headset in or fixing
 /// a problem shows up without pressing anything.
@@ -30,6 +30,10 @@ pub struct Scan {
     pub modes: Vec<Mode>,
     /// Why a session could not start right now.
     pub blocked: Option<String>,
+    /// WayVR vinux opened, whoever started it.
+    pub wayvr: Option<vinux_core::wayvr::State>,
+    /// Why WayVR could not be opened right now.
+    pub wayvr_blocked: Option<String>,
 }
 
 impl Scan {
@@ -41,6 +45,10 @@ impl Scan {
             session: run::running(host),
             modes: run::available_modes(host),
             blocked: run::plan(host, None).err().map(|blocked| blocked.to_string()),
+            wayvr: vinux_core::wayvr::running(host),
+            wayvr_blocked: vinux_core::wayvr::check(host, run::running(host).is_some())
+                .err()
+                .map(|blocked| blocked.to_string()),
         }
     }
 }
@@ -121,6 +129,8 @@ pub struct App {
     pub(crate) live: live::Session,
     /// The VR session this window started.
     pub(crate) session: session::Session,
+    /// The WayVR this window opened.
+    pub(crate) wayvr: wayvr::Session,
     /// The vinux binary, which the live view and the session run to do
     /// their work. `None` leaves both to whoever sends their messages.
     program: Option<PathBuf>,
@@ -161,6 +171,10 @@ pub enum Message {
     Session(session::Message),
     /// The running session was asked to stop, or could not be.
     StopAsked(Result<(), String>),
+    /// Something for WayVR: the stream, or the status.
+    Wayvr(wayvr::Message),
+    /// WayVR was asked to close, or could not be.
+    WayvrCloseAsked(Result<(), String>),
 }
 
 /// Looks at the machine off the UI thread.
@@ -239,6 +253,7 @@ impl App {
             copied: false,
             live: live::Session::default(),
             session: session::Session::default(),
+            wayvr: wayvr::Session::default(),
             program: None,
             live_attempt: 0,
         }
@@ -269,6 +284,8 @@ impl App {
             Message::Go(page) => self.go_to(page.screen()),
             Message::Session(message) => self.run_session(message),
             Message::StopAsked(asked) => self.stop_asked(asked),
+            Message::Wayvr(message) => self.open_wayvr(message),
+            Message::WayvrCloseAsked(asked) => self.wayvr_close_asked(asked),
         }
     }
 
@@ -354,6 +371,12 @@ impl App {
         self.session.status(running, scan.and_then(|scan| scan.blocked.as_deref()))
     }
 
+    pub(crate) fn wayvr_status(&self) -> wayvr::Status<'_> {
+        let scan = self.scan.as_ref();
+        let elsewhere = scan.is_some_and(|scan| scan.wayvr.is_some());
+        self.wayvr.status(elsewhere, scan.and_then(|scan| scan.wayvr_blocked.as_deref()))
+    }
+
     fn run_session(&mut self, message: session::Message) -> Task<Message> {
         use session::Message as Session;
         let status = self.vr_status();
@@ -389,6 +412,46 @@ impl App {
         scan(&self.host)
     }
 
+    /// Whether WayVR could be opened or closed from here right now: its own
+    /// attempt, or the one this scan found, whoever started it.
+    fn wayvr_active(&self) -> bool {
+        self.wayvr.is_active() || self.scan.as_ref().is_some_and(|scan| scan.wayvr.is_some())
+    }
+
+    fn open_wayvr(&mut self, message: wayvr::Message) -> Task<Message> {
+        let openable = self.scan.as_ref().is_some_and(|scan| scan.wayvr_blocked.is_none());
+        let (allowed, follow_up): (bool, fn(&mut Self) -> Task<Message>) = match &message {
+            wayvr::Message::Open => (!self.wayvr_active() && openable, |_| Task::none()),
+            wayvr::Message::Close => (self.wayvr_active(), Self::ask_to_close_wayvr),
+            wayvr::Message::Line(crate::feed::Line::Ended) => (true, |app| scan(&app.host)),
+            wayvr::Message::Line(_) => (true, |_| Task::none()),
+        };
+        if !allowed {
+            return Task::none();
+        }
+        self.wayvr.update(message);
+        follow_up(self)
+    }
+
+    /// Asks WayVR to close, whoever opened it. Closing it this way, rather
+    /// than only dropping the feed, also closes one opened elsewhere.
+    fn ask_to_close_wayvr(&mut self) -> Task<Message> {
+        let host = self.host.clone();
+        let ask = async move { vinux_core::wayvr::stop(&host).map(drop).map_err(|error| error.to_string()) };
+        Task::perform(ask, Message::WayvrCloseAsked)
+    }
+
+    fn wayvr_close_asked(&mut self, asked: Result<(), String>) -> Task<Message> {
+        if let Err(why) = asked {
+            self.notice = Some(Notice {
+                good: false,
+                title: "WayVR could not be closed.".to_owned(),
+                details: vec![why],
+            });
+        }
+        scan(&self.host)
+    }
+
     pub fn view(&self) -> Element<'_, Message> {
         view::view(self)
     }
@@ -406,7 +469,10 @@ impl App {
             Subscription::run_with(source, Feed::start)
                 .map(|line| Message::Session(session::Message::Line(line)))
         });
-        Subscription::batch(std::iter::once(rescan).chain(live).chain(session))
+        let wayvr = self.wayvr_source().map(|source| {
+            Subscription::run_with(source, Feed::start).map(|line| Message::Wayvr(wayvr::Message::Line(line)))
+        });
+        Subscription::batch(std::iter::once(rescan).chain(live).chain(session).chain(wayvr))
     }
 
     /// The stream the live view should be reading right now: its own, for
@@ -423,6 +489,13 @@ impl App {
     pub(crate) fn session_source(&self) -> Option<Source> {
         let program = self.program.clone().filter(|_| self.session.is_active())?;
         Some(Source { program, arguments: self.session.arguments(), attempt: self.session.attempt })
+    }
+
+    /// The `vinux wayvr` behind this window's own attempt to open it, for as
+    /// long as it is opening or open.
+    pub(crate) fn wayvr_source(&self) -> Option<Source> {
+        let program = self.program.clone().filter(|_| self.wayvr.is_active())?;
+        Some(Source { program, arguments: vec!["wayvr".into()], attempt: self.wayvr.attempt })
     }
 }
 
@@ -1163,6 +1236,86 @@ mod tests {
         assert_eq!(notice_title(&app), Some("The session could not be stopped."));
     }
 
+    // ---- WayVR -------------------------------------------------------------
+
+    fn wayvr_ready_scan() -> Scan {
+        let mut scan = runnable_scan();
+        scan.wayvr_blocked = None;
+        scan
+    }
+
+    fn wayvr(message: wayvr::Message) -> Message {
+        Message::Wayvr(message)
+    }
+
+    const WAYVR_ENDED: Message = Message::Wayvr(wayvr::Message::Line(Line::Ended));
+
+    #[test]
+    fn the_windows_card_says_whether_wayvr_can_be_opened() {
+        let blocked = app_after(scan_of(fixture::hp_vr1000_fresh), [Message::Go(Page::Session)]);
+        let mut ui = window(&blocked);
+
+        assert!(ui.find("WayVR").is_ok());
+        assert!(clicked(&blocked, "Open WayVR").is_empty(), "nothing stands in for a working session here");
+    }
+
+    #[test]
+    fn opening_wayvr_runs_vinux_wayvr_and_can_be_closed() {
+        let mut app = App { program: Some("/usr/bin/vinux".into()), ..app_after(wayvr_ready_scan(), []) };
+        drive(&mut app, Message::Go(Page::Session));
+        assert_eq!(app.wayvr_source(), None);
+
+        assert!(matches!(clicked(&app, "Open WayVR").as_slice(), [Message::Wayvr(wayvr::Message::Open)]));
+        drive(&mut app, wayvr(wayvr::Message::Open));
+
+        let source = app.wayvr_source().expect("a command while it opens");
+        assert_eq!(source.arguments, ["wayvr"]);
+        assert!(window(&app).find("Opening…").is_ok());
+
+        drive(&mut app, wayvr(wayvr::Message::Line(Line::Text("anything".into()))));
+        assert!(window(&app).find("Open").is_ok());
+        assert!(matches!(clicked(&app, "Close WayVR").as_slice(), [Message::Wayvr(wayvr::Message::Close)]));
+    }
+
+    #[test]
+    fn closing_asks_whoever_opened_it() {
+        let mut app = app_after(wayvr_ready_scan(), [wayvr(wayvr::Message::Open)]);
+
+        let _ = app.update(wayvr(wayvr::Message::Close));
+
+        assert_eq!(app.wayvr.phase, crate::wayvr::Phase::Closing);
+    }
+
+    #[test]
+    fn when_wayvr_ends_the_machine_is_looked_at_again() {
+        let mut app = app_after(wayvr_ready_scan(), [wayvr(wayvr::Message::Open)]);
+
+        let task = app.update(WAYVR_ENDED);
+
+        assert!(run(task).iter().any(|message| matches!(message, Message::Scanned(_))), "it rescans");
+    }
+
+    #[test]
+    fn a_wayvr_that_could_not_be_closed_is_reported() {
+        let mut app = home_after([]);
+
+        let _ = app.update(Message::WayvrCloseAsked(Err("no such process".into())));
+
+        assert_eq!(notice_title(&app), Some("WayVR could not be closed."));
+    }
+
+    #[test]
+    fn opening_is_refused_while_blocked_and_closing_is_refused_while_closed() {
+        let mut blocked = app_after(scan_of(fixture::hp_vr1000_fresh), []);
+        let _ = blocked.update(wayvr(wayvr::Message::Open));
+        assert_eq!(blocked.wayvr.phase, crate::wayvr::Phase::Closed);
+
+        let mut idle = app_after(wayvr_ready_scan(), []);
+        let task = idle.update(wayvr(wayvr::Message::Close));
+        assert_eq!(idle.wayvr_source(), None);
+        assert!(run(task).is_empty(), "idle, there is nothing to ask to close");
+    }
+
     // ---- the live view ---------------------------------------------------
 
     use vinux_core::live::{FORMAT, Hello, Record, Space, State, Status};
@@ -1515,8 +1668,14 @@ mod tests {
             ("home-blocked", app_after(scan_of(fixture::hp_vr1000_fresh), [Message::Go(Page::Home)])),
             ("home-no-headset", app_after(scan_of(|_| {}), [Message::Go(Page::Home)])),
             ("session-off", home_after([Message::Go(Page::Session)])),
-            ("session-running", home_after(start().chain(running))),
+            ("session-running", home_after(start().chain(running.clone()))),
             ("session-failed", home_after(start().chain(crashed))),
+            ("session-wayvr-open", {
+                let mut app = app_after(wayvr_ready_scan(), start().chain(running.clone()));
+                let _ = app.update(wayvr(wayvr::Message::Open));
+                let _ = app.update(wayvr(wayvr::Message::Line(Line::Text("anything".into()))));
+                app
+            }),
             ("doctor", app_after(scan_of(FIXABLE), [])),
             ("review", app_after(scan_of(FIXABLE), [Message::ReviewFix, Message::IncludeOptional(true)])),
         ];

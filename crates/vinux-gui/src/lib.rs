@@ -7,6 +7,7 @@ mod live;
 mod session;
 mod style;
 mod view;
+mod wayvr;
 
 pub use app::{App, Message, Page, Start};
 
