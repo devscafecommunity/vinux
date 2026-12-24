@@ -4,6 +4,7 @@
 //! work in the terminal.
 
 mod fix;
+mod live;
 
 use std::io::IsTerminal;
 use std::process::ExitCode;
@@ -55,6 +56,25 @@ enum Command {
         #[arg(long, short)]
         yes: bool,
     },
+    /// Watch where the runtime says the headset and controllers are, while
+    /// it runs.
+    ///
+    /// Connects next to whatever is running in the headset, without taking
+    /// the display or the input from it, and prints every device once a
+    /// second plus anything odd the moment it happens: tracking lost, a
+    /// device that jumps. Waits for the runtime to start and to come back.
+    /// Set VINUX_REPLAY to a file saved from `vinux live --json` to play that
+    /// recording instead.
+    Live {
+        /// Print the stream as JSON Lines, 30 samples a second. Saved to a
+        /// file, it is a recording.
+        #[arg(long)]
+        json: bool,
+        /// Also show what the runtime's own client library logs. Use it when
+        /// the runtime is running and this still says it is waiting.
+        #[arg(long)]
+        verbose: bool,
+    },
     /// Serves one request with administrator rights. Started by `fix` and
     /// `revert`; not meant to be run by hand.
     #[command(hide = true)]
@@ -67,6 +87,7 @@ fn main() -> ExitCode {
         Some(Command::Doctor { json }) => doctor(json),
         Some(Command::Fix { dry_run, yes, optional }) => fix::fix(fix::Options { dry_run, yes, optional }),
         Some(Command::Revert { yes }) => fix::revert(yes),
+        Some(Command::Live { json, verbose }) => live::live(live::Options { json, verbose }),
         Some(Command::Privileged { request }) => fix::privileged(&request),
     }
 }

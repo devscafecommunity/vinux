@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 vinux-core.workspace = true
 vinux-gui.workspace = true
+vinux-xr.workspace = true
 clap.workspace = true
 
 [dev-dependencies]
