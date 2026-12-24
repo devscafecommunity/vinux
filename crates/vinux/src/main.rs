@@ -107,7 +107,7 @@ enum Command {
 
 fn main() -> ExitCode {
     match Cli::parse().command {
-        None => app(Start::Report),
+        None => app(Start::Home),
         Some(Command::Doctor { json }) => doctor(json),
         Some(Command::Fix { dry_run, yes, optional }) => fix::fix(fix::Options { dry_run, yes, optional }),
         Some(Command::Revert { yes }) => fix::revert(yes),

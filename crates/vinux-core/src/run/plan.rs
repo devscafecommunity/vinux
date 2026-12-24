@@ -73,6 +73,14 @@ pub fn modes(modes: &[Mode]) -> Vec<Mode> {
     if modes.is_empty() { vec![plain] } else { modes.to_vec() }
 }
 
+/// The modes of the headset that is plugged in. Empty without a headset.
+pub fn available_modes(host: &Host) -> Vec<Mode> {
+    let catalog = Catalog::load(host);
+    let report = doctor::run_with(host, &catalog);
+    let recipe = report.headsets.first().and_then(|headset| catalog.get(&headset.id));
+    recipe.map_or_else(Vec::new, |recipe| modes(&recipe.modes))
+}
+
 /// What `vinux run` would start for the headset that is plugged in, in
 /// `mode` or else in the headset's default mode.
 pub fn plan(host: &Host, mode: Option<&str>) -> Result<Plan, Blocked> {
@@ -200,6 +208,17 @@ mod tests {
         assert_eq!(none.len(), 1);
         assert_eq!((none[0].id.as_str(), none[0].name.as_str()), ("default", "Default"));
         assert!(none[0].env.is_empty());
+    }
+
+    #[test]
+    fn the_modes_on_offer_are_those_of_the_headset_that_is_plugged_in() {
+        let (_dir, _tree, with_headset) = machine(fixture::hp_vr1000_fresh);
+        let (_dir, _tree, without) = machine(|_| {});
+
+        let ids: Vec<String> = available_modes(&with_headset).into_iter().map(|mode| mode.id).collect();
+
+        assert_eq!(ids, ["rotation-only", "room-scale"]);
+        assert_eq!(available_modes(&without), []);
     }
 
     #[test]

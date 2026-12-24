@@ -280,7 +280,12 @@ mod tests {
         let (_dir, tree, host, plan) = machine();
         assert_eq!(stop(&host).unwrap(), Stop::NotRunning);
 
-        let mut owner = std::process::Command::new("sleep").arg("600").spawn().unwrap();
+        let mut owner = std::process::Command::new("sleep")
+            .arg("600")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
         begin(&host, &plan, owner.id()).unwrap();
         assert_eq!(stop(&host).unwrap(), Stop::Asked(owner.id()));
         let status = owner.wait().unwrap();

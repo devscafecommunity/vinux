@@ -316,6 +316,37 @@ mod tests {
     }
 
     #[test]
+    fn processes_are_found_by_name_among_everything_in_proc() {
+        let dir = tempfile::tempdir().unwrap();
+        for (entry, comm) in
+            [("77", "bash\n"), ("4242", "monado-service\n"), ("9000", "monado-service\n"), ("self", "x")]
+        {
+            fs::create_dir_all(dir.path().join("proc").join(entry)).unwrap();
+            fs::write(dir.path().join("proc").join(entry).join("comm"), comm).unwrap();
+        }
+        fs::write(dir.path().join("proc/uptime"), "1.0").unwrap();
+        let machine = host(dir.path(), &[]);
+
+        let mut found = machine.processes_named("monado-service");
+        found.sort_unstable();
+
+        assert_eq!(found, [4242, 9000]);
+        assert_eq!(machine.processes_named("envision"), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn links_are_written_as_given_and_read_back_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        let machine = host(dir.path(), &[]);
+
+        machine.write_link("/etc/a/link.json", "../target.json").unwrap();
+        machine.write_link("/etc/a/link.json", "/abs/target.json").unwrap();
+
+        assert_eq!(machine.link_target("/etc/a/link.json"), Some(PathBuf::from("/abs/target.json")));
+        assert_eq!(machine.link_target("/etc/a/missing"), None);
+    }
+
+    #[test]
     fn a_variable_can_be_left_out_of_a_copy_of_the_host() {
         let original = host(Path::new("/"), &[("HOME", "/home/vr"), ("XR_RUNTIME_JSON", "/x.json")]);
 

@@ -8,7 +8,7 @@
 mod plan;
 mod state;
 
-pub use plan::{Blocked, Plan, modes, plan};
+pub use plan::{Blocked, Plan, available_modes, modes, plan};
 pub use state::{Previous, State, Stop, begin, clear_stale_socket, end, recover, running, stop};
 
 use serde::{Deserialize, Serialize};
