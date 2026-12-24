@@ -12,6 +12,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use vinux_core::doctor::{self, Verdict};
 use vinux_core::{Host, render};
+use vinux_gui::Start;
 
 #[derive(Parser)]
 #[command(name = "vinux", version, about)]
@@ -74,6 +75,10 @@ enum Command {
         /// the runtime is running and this still says it is waiting.
         #[arg(long)]
         verbose: bool,
+        /// Open the app on its live view instead: the room in 3D, every
+        /// device in it and a log of what went wrong.
+        #[arg(long, conflicts_with_all = ["json", "verbose"])]
+        window: bool,
     },
     /// Serves one request with administrator rights. Started by `fix` and
     /// `revert`; not meant to be run by hand.
@@ -83,17 +88,18 @@ enum Command {
 
 fn main() -> ExitCode {
     match Cli::parse().command {
-        None => app(),
+        None => app(Start::Report),
         Some(Command::Doctor { json }) => doctor(json),
         Some(Command::Fix { dry_run, yes, optional }) => fix::fix(fix::Options { dry_run, yes, optional }),
         Some(Command::Revert { yes }) => fix::revert(yes),
-        Some(Command::Live { json, verbose }) => live::live(live::Options { json, verbose }),
+        Some(Command::Live { window: true, .. }) => app(Start::Live),
+        Some(Command::Live { json, verbose, window: false }) => live::live(live::Options { json, verbose }),
         Some(Command::Privileged { request }) => fix::privileged(&request),
     }
 }
 
-fn app() -> ExitCode {
-    let Err(error) = vinux_gui::run() else { return ExitCode::SUCCESS };
+fn app(start: Start) -> ExitCode {
+    let Err(error) = vinux_gui::run(start) else { return ExitCode::SUCCESS };
     eprintln!("vinux could not open its window: {error}\n`vinux doctor` prints the same report here.");
     ExitCode::FAILURE
 }

@@ -7,6 +7,8 @@ use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
 use vinux_core::Host;
 use vinux_core::live::replay::{self, REPLAY_ENV};
 use vinux_core::live::{self, Printer, Record, State, Status};
@@ -110,6 +112,18 @@ fn restart_with(environment: Vec<(String, String)>, verbose: bool) -> std::io::E
     Command::new(program).args(std::env::args_os().skip(1)).envs(environment).stderr(stderr).exec()
 }
 
+/// Fails once whoever was reading standard output has gone. A write finds
+/// that out by itself; this is for the stretches with nothing to write, such
+/// as waiting for a runtime, which would otherwise go on for ever.
+fn still_read() -> Result<(), Closed> {
+    let stdout = std::io::stdout();
+    let mut watched = [PollFd::new(&stdout, PollFlags::empty())];
+    // A pipe whose reader has gone reports an error without being asked.
+    let _ = poll(&mut watched, Some(&Timespec::default()));
+    let gone = watched[0].revents().intersects(PollFlags::ERR | PollFlags::HUP);
+    if gone { Err(Closed) } else { Ok(()) }
+}
+
 /// Watches the runtime until nobody reads any more, waiting for it to start
 /// and to come back as often as it takes.
 fn watch(sink: &mut Sink, verbose: bool) -> Result<ExitCode, Closed> {
@@ -128,6 +142,7 @@ fn watch(sink: &mut Sink, verbose: bool) -> Result<ExitCode, Closed> {
             }
             Err(Error::NotRunning(detail) | Error::Lost(detail)) => sink.status(State::Waiting, detail)?,
         }
+        still_read()?;
         std::thread::sleep(RETRY_EVERY);
     }
 }

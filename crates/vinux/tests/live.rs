@@ -3,7 +3,7 @@
 
 use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use vinux_core::fixture::ENV;
@@ -150,26 +150,88 @@ fn a_captured_machine_has_nothing_to_watch() {
     assert_eq!(state, State::Unsupported);
 }
 
+/// How `child` ended, unless it is still running after `seconds`.
+fn exit_within(child: &mut Child, seconds: u64) -> Option<ExitStatus> {
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    loop {
+        match child.try_wait().unwrap() {
+            Some(status) => return Some(status),
+            None if Instant::now() > deadline => return None,
+            None => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
+}
+
+/// Starts `command`, reads the first line it writes and stops reading.
+fn first_line_then_leave(mut command: Command) -> (Child, String) {
+    let mut child = command.spawn().unwrap();
+    let mut first = String::new();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    reader.read_line(&mut first).unwrap();
+    (child, first)
+}
+
 #[test]
 fn it_stops_when_nobody_is_reading() {
     let times: Vec<f64> = (0..600).map(|tick| f64::from(tick) * 0.05).collect();
     let (_dir, file, _) = recording(&times);
-    let mut child = command(&["--json"]).env("VINUX_REPLAY", &file).spawn().unwrap();
+    let mut playing = command(&["--json"]);
+    playing.env("VINUX_REPLAY", &file);
 
-    let mut first = String::new();
-    let mut reader = BufReader::new(child.stdout.take().unwrap());
-    reader.read_line(&mut first).unwrap();
-    drop(reader);
+    let (mut child, first) = first_line_then_leave(playing);
+    let exit = exit_within(&mut child, 3);
 
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let exit = loop {
-        match child.try_wait().unwrap() {
-            Some(status) => break Some(status),
-            None if Instant::now() > deadline => break None,
-            None => std::thread::sleep(Duration::from_millis(20)),
-        }
-    };
     let _ = child.kill();
     assert_eq!(decode(&first), Ok(hello()));
     assert_eq!(exit.and_then(|status| status.code()), Some(0), "it kept playing a 30 s recording to nobody");
+}
+
+/// Pointed at a runtime that is not there, it says so once and then has
+/// nothing more to write. It still must not outlive its reader. The manifest
+/// does not exist, so no real runtime is involved even if one is running.
+#[test]
+fn it_stops_waiting_for_a_runtime_when_nobody_is_reading() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut waiting = command(&["--json"]);
+    waiting.env("XR_RUNTIME_JSON", dir.path().join("no-such-runtime.json"));
+
+    let (mut child, first) = first_line_then_leave(waiting);
+    let exit = exit_within(&mut child, 5);
+
+    let _ = child.kill();
+    assert!(matches!(decode(&first), Ok(Record::Status(_))), "{first}");
+    assert!(exit.is_some(), "it kept waiting for a runtime with nobody to tell");
+}
+
+#[test]
+fn the_window_shows_the_stream_so_asking_for_both_is_refused() {
+    let output = command(&["--window", "--json"]).output().unwrap();
+
+    let complaint = stderr(&output);
+    assert!(complaint.contains("the argument '--window' cannot be used with '--json'"), "{complaint}");
+    assert_eq!(output.status.code(), Some(2));
+}
+
+/// Reads what `child` writes for `seconds`, then stops it.
+fn lines_for(mut child: Child, seconds: u64) -> Vec<String> {
+    let reader = BufReader::new(child.stdout.take().unwrap());
+    let collected = std::thread::spawn(move || reader.lines().map_while(Result::ok).collect::<Vec<String>>());
+    std::thread::sleep(Duration::from_secs(seconds));
+    let _ = child.kill();
+    let _ = child.wait();
+    collected.join().unwrap()
+}
+
+/// It looks for the runtime every second. What it found is news only once.
+/// As above, the manifest does not exist, so no real runtime is involved.
+#[test]
+fn it_says_that_it_is_waiting_once_not_every_time_it_looks() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut waiting = command(&["--json"]);
+    waiting.env("XR_RUNTIME_JSON", dir.path().join("no-such-runtime.json"));
+
+    let lines = lines_for(waiting.spawn().unwrap(), 3);
+
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(matches!(decode(&lines[0]), Ok(Record::Status(_))), "{lines:?}");
 }

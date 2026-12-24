@@ -15,6 +15,7 @@ vinux-core.workspace = true
 vinux-gui.workspace = true
 vinux-xr.workspace = true
 clap.workspace = true
+rustix.workspace = true
 
 [dev-dependencies]
 vinux-core = { workspace = true, features = ["fixture"] }
