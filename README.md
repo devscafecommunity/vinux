@@ -15,13 +15,15 @@ WiVRn. It sits on top of them and knows what each headset needs from them.
 
 ## Status
 
-Early. Today vinux has two tools:
+Early. Today vinux has three tools:
 
 - The **doctor** detects the headset that is plugged in, checks everything its recipe asks for and tells you
   what is wrong. It is read-only.
 - **Fix** makes the changes the doctor asks for that vinux can make itself: udev rules, a file capability
   for the runtime, a kernel parameter. It shows every change before making it, and `vinux revert` puts
   everything back.
+- **Live** shows where the runtime says the headset and the controllers are while a session runs, in a 3D
+  view of the room, and logs what goes wrong: tracking lost, a device that jumps. It is read-only too.
 
 Launching sessions and calibration come next. See the [roadmap](docs/roadmap.md).
 
@@ -50,6 +52,9 @@ vinux fix                # show what vinux would change, then ask before changin
 vinux fix --dry-run      # only show it
 vinux fix --optional     # include the changes that are only suggestions
 vinux revert             # undo everything vinux changed
+vinux live               # watch the runtime: every device once a second, events as they happen
+vinux live --window      # the same in the app: the room in 3D
+vinux live --json        # the stream itself, 30 samples a second; saved to a file it is a recording
 ```
 
 `vinux doctor` and `vinux fix` exit with:
@@ -80,6 +85,37 @@ which is what `vinux revert` and the app's **Undo changes** read.
 What vinux cannot do for you, such as installing Monado or moving the headset to a USB 3 port, stays on the
 report with instructions.
 
+### Watching the runtime
+
+![The live view: a 3D room with the headset and both controllers, their trails, and a log of events](docs/img/live.png)
+
+*The live view playing the built-in demo session (see [Try it without a headset](#try-it-without-a-headset)).*
+
+When the picture in the headset is wrong, the first question is whether the runtime knows where things
+are. `vinux live`, or **Live view** in the app, answers it while the session runs:
+
+- every device the runtime drives, with its position, its rotation and whether each is tracked;
+- the room in 3D, with a trail behind each device. Drag to turn it, scroll to move closer, or jump to the
+  **Top** and **Side** views;
+- a log of what went wrong, with the time: a device appeared or disappeared, lost or regained tracking, or
+  jumped more than 30 cm between two samples;
+- whether the runtime tracks positions at all. With rotation-only tracking every position is a fixed guess,
+  and the view says so.
+
+It connects next to whatever is running in the headset and takes neither the display nor the input from it.
+It waits for a runtime to start and reconnects when one comes back. This needs a runtime with the
+`XR_MND_headless` extension, which Monado and WiVRn have. SteamVR does not, so it cannot be watched.
+
+To keep what you saw, or to send it to someone who can help:
+
+```sh
+vinux live --json > session.jsonl          # record until you press Ctrl+C
+VINUX_REPLAY=session.jsonl vinux live      # play it back, in the terminal
+VINUX_REPLAY=session.jsonl vinux live --window   # or in the app
+```
+
+`vinux live` exits with 1 when the runtime cannot be watched and with 2 when a recording cannot be played.
+
 ### Try it without a headset
 
 vinux can work on a captured machine instead of the real one. This writes a demo machine with an HP VR1000
@@ -96,6 +132,14 @@ demo           # the app, on the same machine
 
 A demo machine has no udev, so the rules get written but the devices stay closed and the report says so.
 Other machines: `fresh` (nothing installed) and `ready` (fully set up).
+
+The live view has a demo too: six seconds of someone walking a circle, in which a controller loses its
+position and another one jumps.
+
+```sh
+cargo run -p vinux-core --features fixture --example live_session > /tmp/session.jsonl
+VINUX_REPLAY=/tmp/session.jsonl ./target/release/vinux live --window
+```
 
 ## Development
 

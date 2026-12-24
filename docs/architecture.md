@@ -1,12 +1,13 @@
 # Architecture
 
-vinux is a Cargo workspace with three crates:
+vinux is a Cargo workspace with four crates:
 
 | Crate | What it is |
 | --- | --- |
-| `vinux-core` | Recipes, host probes, the doctor and fix. No UI. |
-| `vinux-gui` | The desktop app (iced). Draws the report, rescans on a timer, reviews and applies fixes. |
-| `vinux` | The `vinux` binary: opens the app, or runs `doctor`, `fix` and `revert` in the terminal. |
+| `vinux-core` | Recipes, host probes, the doctor, fix and the live stream. No UI, no C. |
+| `vinux-xr` | Reads the live stream from a running OpenXR runtime. The only crate with `unsafe` code. |
+| `vinux-gui` | The desktop app (iced). Draws the report, rescans on a timer, reviews and applies fixes, and draws the live view. |
+| `vinux` | The `vinux` binary: opens the app, or runs `doctor`, `fix`, `revert` and `live` in the terminal. |
 
 Recipes live in [`devices/`](../devices), one TOML file per headset, and are compiled into `vinux-core` by
 its build script. Adding a headset does not touch Rust.
@@ -106,6 +107,53 @@ The process with administrator rights is the only one that writes, and it trusts
 When an action is already in place and its requirement still fails (the udev rules are installed but the
 headset was not replugged), the plan does not offer it again. It tells the user what else to try.
 
+## Live
+
+```
+                    ┌──► Printer ──► the terminal
+runtime ──► Observer ──► Records ──┼──► a file (a recording) ──► replay ──► Records again
+           (vinux-xr)   (JSON Lines) └──► the app: Feed ──► Session ──► scene ──► Camera ──► canvas
+```
+
+Everything live is one stream of `Record`s (`vinux_core::live`), written as JSON Lines:
+
+| Record | Says |
+| --- | --- |
+| `hello` | What is being watched: the runtime, the space positions are in, whether positions are tracked at all. Opens the stream, and opens it again after every reconnect. |
+| `frame` | Where every device was at one moment: position, rotation, whether each is tracked, velocity. |
+| `status` | Why there are no frames: no runtime yet (the stream keeps trying), or one that cannot be watched (the stream ends). |
+
+`vinux live --json` writes that stream. Saved to a file it is a recording, and `VINUX_REPLAY` plays one back
+at the pace it was made. The terminal output, the app's live view and a recording are the same stream read
+by different consumers, so each of them can be tested from a recording, without a runtime.
+
+**Reading the runtime.** `vinux_xr::Observer` connects to the runtime as a second OpenXR application with a
+headless session (`XR_MND_headless`): it gets no display and no focus, so the application in the headset
+is not disturbed. It lists the runtime's devices and locates each one through `XR_MNDX_xdev_space`. That
+extension is Monado's own and is not in the Khronos registry, so its few bindings are written by hand in
+`vinux-xr/src/raw.rs`, which is the only file allowed `unsafe` code. The OpenXR loader is loaded at run
+time: vinux builds and runs on a machine without it.
+
+**Choosing the runtime.** The loader takes the runtime from the environment, and a process may only change
+its environment safely before it has threads. So `live::missing_environment` says what is missing (the
+manifest of an installed Monado or WiVRn when no runtime is selected, and the variables that keep the
+client library quiet) and `vinux live` starts itself again with it. A runtime the user chose with
+`XR_RUNTIME_JSON` is never overruled.
+
+**Noticing things.** `live::Monitor` turns frames into events: a device appeared or disappeared, lost or
+regained tracking, or moved more than 30 cm between two samples a tenth of a second apart. The terminal
+prints them as they happen; the app logs them.
+
+**The app.** The live view runs `vinux live --json` as a child process and reads its output
+(`live/feed.rs`). The runtime's client library is somebody else's C code and the window should outlive it,
+and the child already knows how to choose a runtime and reconnect. Leaving the view drops the feed, which
+stops the child. From there on everything is plain data:
+
+- `Session` holds the picture (the latest frame), three seconds of trail per device and the log.
+- `scene` turns a session into shapes in room coordinates: the floor, trails, each device with its axes.
+- `Camera` projects those onto the canvas. It circles a point, like the scene view of a game editor.
+- `Viewport` strokes the result and turns drags and scrolls into camera moves.
+
 ## The host
 
 No probe or effect touches `/sys`, `/dev`, `/etc` or the environment directly. Everything goes through
@@ -126,10 +174,16 @@ and how `VINUX_SYSROOT` lets you try vinux without a headset. A few things diffe
 ## Testing
 
 - `vinux-core`: unit tests per module against fixture trees.
+- `vinux-xr`: what a located space means, as pure functions. Connecting needs a runtime and is not tested
+  automatically.
 - `vinux`: the real binary run against fixture trees, checking output, exit codes and the files it leaves.
+  `vinux live` is fed recordings. No test talks to a real runtime: the two that exercise waiting point
+  the loader at a manifest that does not exist.
 - `vinux-gui`: the view rendered headless with `iced_test` and searched for the text it must show, and the
   app driven message by message with its tasks run to the end, so applying and undoing change a fixture
   tree for real.
+  The live view is fed `fixture::live_session`, a recorded session that never happened, and its geometry
+  (camera, scene, pointer) is tested as pure functions.
   `cargo test -p vinux-gui -- --ignored snapshots` writes PNGs of the main states to
   `$TMPDIR/vinux-snapshots` for a visual check.
 

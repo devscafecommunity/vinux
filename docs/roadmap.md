@@ -6,6 +6,7 @@ Each step is one pull request. Steps without a mark do not exist yet.
 | --- | --- | --- |
 | done | **Doctor** | Recipes, USB detection, read-only checks, the app and `vinux doctor`. First recipe: HP VR1000. |
 | done | **Fix** | `vinux fix`, `vinux revert` and the same in the app: udev rules, a file capability for the runtime and kernel module parameters, reviewed before they are applied, recorded in a journal and undone on request. |
+| done | **Live** | `vinux live` and the app's live view: where the runtime says every device is, 30 times a second, in a 3D view of the room, with a log of tracking losses and jumps. Sessions can be recorded and played back. |
 | next | **Deeper diagnosis** | Is the headset's display connected and seen as a headset? Is the USB link dropping (`error -71` in the kernel log)? Are the controllers paired? |
 | | **More headsets** | The rest of the WMR family first, since Monado's driver already lists their USB ids. Then Rift, Vive and Index, PSVR, and standalone headsets over WiVRn. |
 | | **Runtime patches** | Recipes can carry patches for the runtime, such as the WMR controller fixes that made the VR1000 usable, and vinux builds a runtime with them. Upstream what can be upstreamed. |
@@ -26,6 +27,18 @@ Each step is one pull request. Steps without a mark do not exist yet.
   replugged; the headset's own devices are covered by the udev rules either way. A parameter that must be
   on the command line cannot be a `kernel-param` fix today.
 
+## What live leaves for later
+
+- **Other runtimes.** Live connects as a headless OpenXR session and reads device poses through Monado's
+  `XR_MNDX_xdev_space`. Monado and WiVRn have both. SteamVR has neither.
+- **Judging what it sees.** Live reports events it can be sure of: tracking lost, a jump. It does not yet
+  say "the headset is lying still and its yaw is drifting", which is the kind of conclusion *Deeper
+  diagnosis* is for. The stream already carries what that needs.
+- **Buttons, sticks and battery.** The stream has poses only.
+- **What each device is.** The runtime's device list has names but no roles, so the view draws a headset and
+  a controller the same way.
+- **Recording from the app.** `vinux live --json > file` records; the app can only play.
+
 ## Where the VR1000 "ritual" goes
 
 vinux started from the manual steps it took to get an HP VR1000 working. Each maps to a step above:
@@ -35,6 +48,7 @@ vinux started from the manual steps it took to get an HP VR1000 working. Each ma
 | udev rules that keep the headset's USB devices awake | Doctor checks it. Fix writes it. |
 | `usbcore.autosuspend=-1` in the bootloader | Doctor checks it. Fix sets it, through `tmpfiles.d` instead of the bootloader. |
 | `setcap cap_sys_nice` on `monado-service` after every update | Doctor checks it. Fix applies it, again after each update. |
+| `monado-cli test`, and judging the tracking by putting the headset on | Live shows what the runtime tracks, from outside the headset. |
 | Script that counts USB drops in the kernel log | Deeper diagnosis |
 | Monado rebuilt with the WMR controller patch | Runtime patches |
 | `WMR_SLAM=0`, Envision start order, overlay launcher | Run |
