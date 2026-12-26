@@ -3,6 +3,7 @@
 //! With no arguments it opens the desktop app. The subcommands do the same
 //! work in the terminal.
 
+mod controllers;
 mod fix;
 mod live;
 mod output;
@@ -15,6 +16,7 @@ use std::io::IsTerminal;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+use vinux_core::controllers::Want;
 use vinux_core::doctor::{self, Verdict};
 use vinux_core::{Host, render};
 use vinux_gui::Start;
@@ -128,10 +130,44 @@ enum Command {
         /// The tool to open.
         id: Option<String>,
     },
+    /// List the plugged-in headset's motion controllers, or connect or
+    /// disconnect one.
+    ///
+    /// The controllers are the ones the headset's recipe lists, paired with
+    /// this PC's own Bluetooth. vinux asks BlueZ, as the desktop's Bluetooth
+    /// settings do; pairing one for the first time stays in those settings.
+    Controllers {
+        #[command(subcommand)]
+        request: Option<ControllerRequest>,
+    },
     /// Serves one request with administrator rights. Started by `fix` and
     /// `revert`; not meant to be run by hand.
     #[command(hide = true)]
     Privileged { request: String },
+}
+
+/// What to ask of one controller.
+#[derive(Subcommand)]
+enum ControllerRequest {
+    /// Connect a paired controller that is switched on.
+    Connect {
+        /// Which one: `left` or `right`.
+        hand: String,
+    },
+    /// Disconnect a controller, which switches it off.
+    Disconnect {
+        /// Which one: `left` or `right`.
+        hand: String,
+    },
+}
+
+impl ControllerRequest {
+    fn split(&self) -> (Want, &str) {
+        match self {
+            Self::Connect { hand } => (Want::Connect, hand),
+            Self::Disconnect { hand } => (Want::Disconnect, hand),
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -148,6 +184,9 @@ fn main() -> ExitCode {
         Some(Command::Wayvr { close: false }) => wayvr::open(),
         Some(Command::Wayvr { close: true }) => wayvr::close(),
         Some(Command::Tool { id }) => tool::tool(id.as_deref()),
+        Some(Command::Controllers { request }) => {
+            controllers::controllers(request.as_ref().map(ControllerRequest::split))
+        }
         Some(Command::Privileged { request }) => fix::privileged(&request),
     }
 }
