@@ -161,6 +161,22 @@ is up and selected. WayVR just needs that, an installed release and a layout the
 `vinux wayvr` opens it on top of whatever VR session is running and `vinux-gui`'s session page runs that
 command through the same feed as the VR session and the live view.
 
+## Controllers
+
+A recipe's `[[controller]]` entries name the motion controllers that pair with the PC's own Bluetooth, by
+hand and by the name they announce. `vinux_core::controllers` asks BlueZ about them through its own client,
+`bluetoothctl`, the way the desktop's Bluetooth settings do: `look` reads `devices` and `info` into a `Link`
+(not paired, paired, connected) and the charge when the controller reports one, and `change` connects or
+disconnects one with a timeout, since a controller that is switched off never answers. Both run as the user:
+nothing here needs administrator rights or goes through `fix`. Only a well-formed address ever reaches the
+command line, and a request the controller cannot take (connecting one that is already connected, or one
+that is not paired) is refused before `bluetoothctl` is asked. `Host::output` runs the program it finds, so
+tests put a stand-in `bluetoothctl` (`fixture::bluetooth`) in the tree.
+
+Pairing a controller for the first time needs its own pairing button, so it stays in the desktop's
+settings. Picking a controller up again after it dropped out mid-session is the runtime's job (its driver
+has to reopen the device), not vinux's.
+
 ## Recentring
 
 `vinux_xr::recenter` is the one place outside `raw.rs` that talks to something other than OpenXR: Monado

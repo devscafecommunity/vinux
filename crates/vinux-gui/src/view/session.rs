@@ -3,9 +3,10 @@
 use iced::widget::{button, column, container, row, scrollable, space, text};
 use iced::{Alignment, Color, Fill, Font};
 use vinux_core::recipe::Mode;
+use vinux_core::tools::Tool;
 
 use super::widgets::{BOLD, El, SEMIBOLD, action, card, dim, section_title};
-use crate::app::{Message, Scan};
+use crate::app::{Message, Notice, Scan};
 use crate::session::{self, Session, Status};
 use crate::style;
 use crate::wayvr::{self, Status as WayvrStatus};
@@ -43,27 +44,38 @@ pub fn summary(status: &Status<'_>, session: &Session) -> Summary {
     Summary { tint, headline, lines }
 }
 
-/// The one thing to do about VR: start it or stop it. Disabled while
-/// neither is possible.
-pub fn control<'a>(status: &Status<'_>) -> El<'a> {
+/// The one thing to do about VR: start it or stop it, or stop the runtime
+/// that runs outside vinux and keeps it from starting. Disabled while none
+/// is possible.
+pub fn control<'a>(status: &Status<'_>, stray: Option<&str>) -> El<'a> {
     let send = |message| Some(Message::Session(message));
     if status.can_stop() {
         return action("Stop VR", style::tool, send(session::Message::Stop));
+    }
+    if let (Status::Blocked(_), Some(program)) = (status, stray) {
+        return action(format!("Stop {program}"), style::primary, Some(Message::StopStray));
     }
     action("Start VR", style::primary, status.can_start().then(|| send(session::Message::Start)).flatten())
 }
 
 /// The card that says what VR is doing, with the button to change it.
-pub fn status_card<'a>(status: &Status<'_>, session: &Session, title: Option<&'a str>) -> El<'a> {
+pub fn status_card<'a>(
+    status: &Status<'_>,
+    session: &Session,
+    title: Option<&'a str>,
+    stray: Option<&str>,
+) -> El<'a> {
     let summary = summary(status, session);
     let light = container(space().width(14).height(14)).style(style::swatch(summary.tint));
     let title = title.map(|title| text(title).size(13).color(style::TEXT_DIM).into());
     let lines = summary.lines.into_iter().map(|line| text(line).size(13).color(style::TEXT_DIM).into());
     let words = column(title).push(text(summary.headline).size(22).font(BOLD)).extend(lines).spacing(5);
     let buttons: El<'a> = if status.can_recenter() {
-        row![action("Recentre", style::tool, Some(Message::Recenter)), control(status)].spacing(10).into()
+        row![action("Recentre", style::tool, Some(Message::Recenter)), control(status, stray)]
+            .spacing(10)
+            .into()
     } else {
-        control(status)
+        control(status, stray)
     };
 
     container(row![light, words.width(Fill), buttons].spacing(16).align_y(Alignment::Center))
@@ -138,13 +150,45 @@ fn windows_card<'a>(status: &WayvrStatus<'_>) -> El<'a> {
     card(row![words.width(Fill), wayvr_control(status)].spacing(16).align_y(Alignment::Center))
 }
 
+/// One tool the user keeps for the headset, with a button to open it.
+fn tool_row(tool: &Tool) -> El<'_> {
+    let words = column![text(&tool.name).size(14).font(SEMIBOLD), dim(&tool.description)].spacing(4);
+    row![
+        words.width(Fill),
+        action(format!("Open {}", tool.name), style::primary, Some(Message::OpenTool(tool.id.clone())))
+    ]
+    .spacing(16)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// The card for the user's own tools for this headset, like a tuner. It is
+/// left out when there is nothing to show.
+fn tools_card(scan: &Scan) -> Option<El<'_>> {
+    if scan.tools.is_empty() && scan.tool_errors.is_empty() {
+        return None;
+    }
+    let tools = scan.tools.iter().map(tool_row);
+    let skipped = scan.tool_errors.iter().map(|error| warning(format!("Skipped: {error}")));
+    Some(card(column![section_title("Tools")].extend(tools).extend(skipped).spacing(14)))
+}
+
+/// A line about something that went wrong, in the warning colour.
+fn warning<'a>(body: String) -> El<'a> {
+    text(body).size(13).color(style::WARN).into()
+}
+
 pub fn view<'a>(
     scan: &'a Scan,
     session: &'a Session,
     status: &Status<'_>,
     wayvr: &WayvrStatus<'_>,
+    notice: Option<&'a Notice>,
 ) -> El<'a> {
-    column![status_card(status, session, None), windows_card(wayvr)]
+    column![status_card(status, session, None, scan.stray.as_deref())]
+        .push(notice.map(super::report::notice_card))
+        .push(windows_card(wayvr))
+        .extend(tools_card(scan))
         .push(modes(scan, session))
         .push(output(session))
         .spacing(16)

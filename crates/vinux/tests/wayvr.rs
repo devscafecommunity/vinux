@@ -65,8 +65,20 @@ fn eventually(done: impl Fn() -> bool) -> bool {
     done()
 }
 
+/// A VR session in the background. Dropping it stops it the way Ctrl+C
+/// does, so `vinux run` stops its runtime too; killing it would leave the
+/// fake runtime running after the test, where it looks like a real one.
+struct Session(std::process::Child);
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = Command::new("kill").args(["-TERM", &self.0.id().to_string()]).status();
+        let _ = self.0.wait();
+    }
+}
+
 /// Starts a VR session, in the background, so WayVR has one to run on top of.
-fn start_session(machine: &Path) -> std::process::Child {
+fn start_session(machine: &Path) -> Session {
     let mut session = vinux(machine, &["run", "--json"]).spawn().unwrap();
     let mut lines = BufReader::new(session.stdout.take().unwrap()).lines();
     while let Some(Ok(line)) = lines.next() {
@@ -76,13 +88,13 @@ fn start_session(machine: &Path) -> std::process::Child {
     }
     // Keep the reader alive so the session is not stopped from under the test.
     std::mem::forget(lines);
-    session
+    Session(session)
 }
 
 #[test]
 fn opening_carries_the_layout_over_and_tracks_the_process() {
     let machine = machine(Fake::Opens);
-    let mut session = start_session(machine.path());
+    let session = start_session(machine.path());
     let mut wayvr = vinux(machine.path(), &["wayvr"]).spawn().unwrap();
 
     assert!(eventually(|| machine.path().join(STATE).is_file()));
@@ -94,36 +106,33 @@ fn opening_carries_the_layout_over_and_tracks_the_process() {
     assert_eq!(stdout(&closing), "Closing WayVR.\n");
     assert_eq!(wayvr.wait().unwrap().code(), Some(0));
     assert!(!machine.path().join(STATE).exists());
-    session.kill().unwrap();
-    session.wait().unwrap();
+    drop(session);
 }
 
 #[test]
 fn without_wayvr_installed_it_says_so() {
     let machine = machine(Fake::Opens);
     std::fs::remove_file(machine.path().join("home/vr/Applications/WayVR-v26.8.0-x86_64.AppImage")).unwrap();
-    let mut session = start_session(machine.path());
+    let session = start_session(machine.path());
 
     let output = vinux(machine.path(), &["wayvr"]).output().unwrap();
 
     assert!(stderr(&output).contains("WayVR is not installed."), "{}", stderr(&output));
     assert_eq!(output.status.code(), Some(1));
-    session.kill().unwrap();
-    session.wait().unwrap();
+    drop(session);
 }
 
 #[test]
 fn without_a_locked_layout_it_says_so() {
     let machine = machine(Fake::Opens);
     std::fs::remove_file(machine.path().join(LOCKED)).unwrap();
-    let mut session = start_session(machine.path());
+    let session = start_session(machine.path());
 
     let output = vinux(machine.path(), &["wayvr"]).output().unwrap();
 
     assert!(stderr(&output).contains("WayVR has no saved layout yet."), "{}", stderr(&output));
     assert_eq!(output.status.code(), Some(1));
-    session.kill().unwrap();
-    session.wait().unwrap();
+    drop(session);
 }
 
 #[test]
@@ -140,21 +149,20 @@ fn without_a_vr_session_it_says_so_and_does_not_open_it() {
 #[test]
 fn a_wayvr_that_gives_up_is_reported_and_leaves_nothing_behind() {
     let machine = machine(Fake::Crashes);
-    let mut session = start_session(machine.path());
+    let session = start_session(machine.path());
 
     let output = vinux(machine.path(), &["wayvr"]).output().unwrap();
 
     assert!(stderr(&output).contains("WayVR stopped by itself"), "{}", stderr(&output));
     assert_eq!(output.status.code(), Some(1));
     assert!(!machine.path().join(STATE).exists());
-    session.kill().unwrap();
-    session.wait().unwrap();
+    drop(session);
 }
 
 #[test]
 fn opening_it_twice_is_refused() {
     let machine = machine(Fake::Opens);
-    let mut session = start_session(machine.path());
+    let session = start_session(machine.path());
     let mut first = vinux(machine.path(), &["wayvr"]).spawn().unwrap();
     assert!(eventually(|| machine.path().join(STATE).is_file()));
 
@@ -164,8 +172,7 @@ fn opening_it_twice_is_refused() {
     assert_eq!(second.status.code(), Some(1));
     vinux(machine.path(), &["wayvr", "--close"]).output().unwrap();
     assert_eq!(first.wait().unwrap().code(), Some(0));
-    session.kill().unwrap();
-    session.wait().unwrap();
+    drop(session);
 }
 
 #[test]
@@ -181,7 +188,7 @@ fn closing_without_wayvr_open_says_so() {
 #[test]
 fn it_stops_cleanly_when_sent_a_signal_directly() {
     let machine = machine(Fake::Opens);
-    let mut session = start_session(machine.path());
+    let session = start_session(machine.path());
     let mut wayvr = vinux(machine.path(), &["wayvr"]).spawn().unwrap();
     assert!(eventually(|| machine.path().join(STATE).is_file()));
 
@@ -190,6 +197,5 @@ fn it_stops_cleanly_when_sent_a_signal_directly() {
     assert!(sent.success());
     assert_eq!(wayvr.wait().unwrap().code(), Some(0));
     assert!(eventually(|| !machine.path().join(STATE).exists()));
-    session.kill().unwrap();
-    session.wait().unwrap();
+    drop(session);
 }

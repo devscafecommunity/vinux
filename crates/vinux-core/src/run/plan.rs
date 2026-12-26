@@ -55,7 +55,7 @@ pub enum Blocked {
     NoManifest { program: String, manifest: PathBuf },
     #[error("{0} to fix first. `vinux doctor` lists them, and `vinux fix` can make some of them go away.")]
     NotReady(String),
-    #[error("A VR runtime is already running ({program}, process {pid}). Stop it where it was started.")]
+    #[error("A VR runtime is already running outside vinux ({program}, process {pid}).")]
     RuntimeRunning { program: String, pid: u32 },
     #[error("XDG_RUNTIME_DIR is not set, so there is nowhere for the runtime's socket.")]
     NoRuntimeDir,
@@ -280,7 +280,7 @@ mod tests {
 
         assert_eq!(
             plan(&host, None).unwrap_err().to_string(),
-            "A VR runtime is already running (monado-service, process 4242). Stop it where it was started."
+            "A VR runtime is already running outside vinux (monado-service, process 4242)."
         );
     }
 

@@ -50,7 +50,10 @@ pub fn open() -> ExitCode {
 }
 
 fn start(host: &Host, program: &std::path::Path) -> std::io::Result<Child> {
-    Command::new(host.resolve(program)).process_group(0).spawn()
+    // `--openxr` picks the OpenXR backend; `--show` forces the locked panel
+    // visible at startup. Without it WayVR opens with nothing shown but the
+    // wrist menu, even though the layout says to spawn it.
+    Command::new(host.resolve(program)).args(["--openxr", "--show"]).process_group(0).spawn()
 }
 
 fn supervise(host: &Host, program: &std::path::Path, asked_to_stop: &AtomicBool) -> std::io::Result<()> {

@@ -4,10 +4,12 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use iced::{Element, Subscription, Task, Theme};
+use vinux_core::controllers::{self, Seen, Want};
 use vinux_core::doctor::{self, Report};
 use vinux_core::fix::{self, Applied, Outcome, Plan, Prompt, Request};
-use vinux_core::recipe::Mode;
-use vinux_core::{Host, render, run};
+use vinux_core::recipe::{Hand, Mode};
+use vinux_core::tools::{self, Tool, Tools};
+use vinux_core::{Catalog, Host, render, run};
 
 use crate::feed::{Feed, Source};
 use crate::{live, session, style, view, wayvr};
@@ -30,25 +32,58 @@ pub struct Scan {
     pub modes: Vec<Mode>,
     /// Why a session could not start right now.
     pub blocked: Option<String>,
+    /// The program of a runtime running outside any vinux session, which
+    /// is what stands in the way. vinux can stop it.
+    pub stray: Option<String>,
     /// WayVR vinux opened, whoever started it.
     pub wayvr: Option<vinux_core::wayvr::State>,
     /// Why WayVR could not be opened right now.
     pub wayvr_blocked: Option<String>,
+    /// The tools the user keeps for the plugged-in headset.
+    pub tools: Vec<Tool>,
+    /// Tools in the user's file that were skipped, with the reason.
+    pub tool_errors: Vec<String>,
+    /// The plugged-in headset's controllers, as the PC's Bluetooth sees them.
+    pub controllers: Vec<Seen>,
+    /// Why the controllers could not be seen.
+    pub controllers_error: Option<String>,
 }
 
 impl Scan {
     pub fn of(host: &Host) -> Self {
+        let report = doctor::run(host);
+        let declared_tools = Tools::load(host);
+        let headset = report.headsets.first().map(|headset| headset.id.as_str());
+        let tools =
+            headset.map_or_else(Vec::new, |id| declared_tools.for_device(id).into_iter().cloned().collect());
+        let declared = headset
+            .and_then(|id| Catalog::load(host).get(id).map(|recipe| recipe.controllers.clone()))
+            .unwrap_or_default();
+        let (seen, controllers_error) = match controllers::look(host, &declared) {
+            Ok(seen) => (seen, None),
+            Err(error) => (Vec::new(), Some(error.to_string())),
+        };
+        let blocked = run::plan(host, None).err();
+        let stray = match &blocked {
+            Some(run::Blocked::RuntimeRunning { program, .. }) => Some(program.clone()),
+            _ => None,
+        };
         Self {
-            report: doctor::run(host),
+            report,
             plan: fix::plan(host),
             applied: fix::journal(host),
             session: run::running(host),
             modes: run::available_modes(host),
-            blocked: run::plan(host, None).err().map(|blocked| blocked.to_string()),
+            blocked: blocked.map(|blocked| blocked.to_string()),
+            stray,
             wayvr: vinux_core::wayvr::running(host),
             wayvr_blocked: vinux_core::wayvr::check(host, run::running(host).is_some())
                 .err()
                 .map(|blocked| blocked.to_string()),
+            tools,
+            tool_errors: declared_tools.errors,
+            controllers: seen,
+            controllers_error,
         }
     }
 }
@@ -91,6 +126,8 @@ pub(crate) enum Screen {
     Live,
     /// The VR session: its state, the modes and what the runtime writes.
     Session,
+    /// The headset's motion controllers.
+    Controllers,
 }
 
 /// The pages the sidebar leads to that need nothing done on the way in.
@@ -99,6 +136,7 @@ pub enum Page {
     Home,
     Doctor,
     Session,
+    Controllers,
 }
 
 /// The two things vinux does with administrator rights.
@@ -136,6 +174,8 @@ pub struct App {
     program: Option<PathBuf>,
     /// How many times the live view has asked for its stream.
     live_attempt: u32,
+    /// The controller being connected or disconnected, and which of the two.
+    pub(crate) controller_busy: Option<(Hand, Want)>,
 }
 
 #[derive(Debug, Clone)]
@@ -179,6 +219,18 @@ pub enum Message {
     Wayvr(wayvr::Message),
     /// WayVR was asked to close, or could not be.
     WayvrCloseAsked(Result<(), String>),
+    /// Stop the runtime that runs outside any vinux session.
+    StopStray,
+    /// The stray runtime, by its program, was stopped, or could not be.
+    StrayStopped(String, Result<usize, String>),
+    /// Start one of the plugged-in headset's tools, by its id.
+    OpenTool(String),
+    /// A tool, by its name, was started or could not be.
+    ToolOpened(String, Result<(), String>),
+    /// Connect or disconnect one of the plugged-in headset's controllers.
+    Controller(Hand, Want),
+    /// A controller was connected or disconnected, or could not be.
+    ControllerChanged(Hand, Want, Result<(), String>),
 }
 
 /// Looks at the machine off the UI thread.
@@ -193,6 +245,12 @@ fn carry_out(host: &Host, job: Job, request: Request) -> Task<Message> {
     let run =
         async move { fix::perform(&host, &request, Prompt::Desktop).map_err(|error| error.to_string()) };
     Task::perform(run, move |result| Message::Finished(job, result))
+}
+
+/// `Connected`.
+fn capitalised(word: &str) -> String {
+    let mut chars = word.chars();
+    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }
 
 /// `1 change`, `2 changes`.
@@ -260,6 +318,7 @@ impl App {
             wayvr: wayvr::Session::default(),
             program: None,
             live_attempt: 0,
+            controller_busy: None,
         }
     }
 
@@ -290,6 +349,12 @@ impl App {
             Message::Recenter => self.recenter(),
             Message::StopAsked(asked) => self.stop_asked(asked),
             Message::RecenterAsked(asked) => self.recenter_asked(asked),
+            Message::StopStray => self.stop_stray(),
+            Message::StrayStopped(program, stopped) => self.stray_stopped(program, stopped),
+            Message::OpenTool(id) => self.open_tool(&id),
+            Message::ToolOpened(name, opened) => self.tool_opened(name, opened),
+            Message::Controller(hand, want) => self.change_controller(hand, want),
+            Message::ControllerChanged(hand, want, changed) => self.controller_changed(hand, want, changed),
             Message::Wayvr(message) => self.open_wayvr(message),
             Message::WayvrCloseAsked(asked) => self.wayvr_close_asked(asked),
         }
@@ -442,6 +507,85 @@ impl App {
         Task::none()
     }
 
+    /// Stops the runtime that keeps a session from starting, when one runs
+    /// outside any vinux session. Nothing else is stopped from here.
+    fn stop_stray(&mut self) -> Task<Message> {
+        let Some(program) = self.scan.as_ref().and_then(|scan| scan.stray.clone()) else {
+            return Task::none();
+        };
+        let host = self.host.clone();
+        let named = program.clone();
+        let stop = async move {
+            run::stop_strays(&host, &named, run::GRACE)
+                .map(|stopped| stopped.len())
+                .map_err(|error| error.to_string())
+        };
+        Task::perform(stop, move |stopped| Message::StrayStopped(program.clone(), stopped))
+    }
+
+    fn stray_stopped(&mut self, program: String, stopped: Result<usize, String>) -> Task<Message> {
+        self.notice = Some(match stopped {
+            Ok(count) => Notice {
+                good: true,
+                title: format!("Stopped {program}."),
+                details: vec![format!("{} stopped.", counted(count, "process", "processes"))],
+            },
+            Err(why) => {
+                Notice { good: false, title: format!("Could not stop {program}."), details: vec![why] }
+            }
+        });
+        scan(&self.host)
+    }
+
+    /// Starts one of the plugged-in headset's tools. Anything else, like a
+    /// tool for another headset, is ignored.
+    fn open_tool(&mut self, id: &str) -> Task<Message> {
+        let tool = self.scan.as_ref().and_then(|scan| scan.tools.iter().find(|tool| tool.id == id));
+        let Some(tool) = tool.cloned() else { return Task::none() };
+        let host = self.host.clone();
+        let name = tool.name.clone();
+        let open = async move { tools::open(&host, &tool).map_err(|error| error.to_string()) };
+        Task::perform(open, move |opened| Message::ToolOpened(name.clone(), opened))
+    }
+
+    fn tool_opened(&mut self, name: String, opened: Result<(), String>) -> Task<Message> {
+        self.notice = Some(match opened {
+            Ok(()) => Notice { good: true, title: format!("Opened {name}."), details: Vec::new() },
+            Err(why) => Notice { good: false, title: format!("Could not open {name}."), details: vec![why] },
+        });
+        Task::none()
+    }
+
+    /// Connects or disconnects one controller, if it can take that request
+    /// now and no other is under way. Anything else is ignored.
+    fn change_controller(&mut self, hand: Hand, want: Want) -> Task<Message> {
+        let seen = self.scan.as_ref().and_then(|scan| scan.controllers.iter().find(|seen| seen.hand == hand));
+        let Some(seen) = seen.filter(|seen| seen.can(want) && self.controller_busy.is_none()).cloned() else {
+            return Task::none();
+        };
+        self.controller_busy = Some((hand, want));
+        let host = self.host.clone();
+        let change =
+            async move { controllers::change(&host, &seen, want).map_err(|error| error.to_string()) };
+        Task::perform(change, move |changed| Message::ControllerChanged(hand, want, changed))
+    }
+
+    fn controller_changed(&mut self, hand: Hand, want: Want, changed: Result<(), String>) -> Task<Message> {
+        self.controller_busy = None;
+        let what = format!("the {} controller", hand.name().to_lowercase());
+        self.notice = Some(match changed {
+            Ok(()) => Notice {
+                good: true,
+                title: format!("{} {what}.", capitalised(want.done())),
+                details: Vec::new(),
+            },
+            Err(why) => {
+                Notice { good: false, title: format!("Could not {} {what}.", want.id()), details: vec![why] }
+            }
+        });
+        scan(&self.host)
+    }
+
     /// Whether WayVR could be opened or closed from here right now: its own
     /// attempt, or the one this scan found, whoever started it.
     fn wayvr_active(&self) -> bool {
@@ -535,6 +679,7 @@ impl Page {
             Self::Home => Screen::Home,
             Self::Doctor => Screen::Report,
             Self::Session => Screen::Session,
+            Self::Controllers => Screen::Controllers,
         }
     }
 }
@@ -1309,6 +1454,402 @@ mod tests {
         );
     }
 
+    // ---- Tools -------------------------------------------------------------
+
+    const TOOLS: &str = r#"
+        [[tool]]
+        id = "wmr-tuner"
+        device = "hp-vr1000"
+        name = "WMR tuner"
+        description = "Recalibrate the gyros and line the controllers up with the headset."
+        command = ["~/wmr-vr-tuner/start-preview.sh", "--calibrate"]
+
+        [[tool]]
+        id = "index-tool"
+        device = "valve-index"
+        name = "Index tool"
+        description = "For another headset."
+        command = ["/usr/bin/true"]
+    "#;
+
+    const TUNER: &str = "/home/vr/wmr-vr-tuner/start-preview.sh";
+
+    /// A machine that can run VR, whose user keeps a tuner for the headset.
+    fn with_tuner(tree: &Tree) {
+        fixture::hp_vr1000_ready(tree);
+        tree.file("/home/vr/.config/vinux/tools.toml", TOOLS);
+        tree.executable(TUNER, "#!/bin/sh\necho \"$@\" > \"$0.tmp\" && mv \"$0.tmp\" \"$0.ran\"\n");
+    }
+
+    #[test]
+    fn the_tools_card_offers_the_headsets_own_tools() {
+        let app = app_after(scan_of(with_tuner), [Message::Go(Page::Session)]);
+        let mut ui = window(&app);
+
+        assert!(ui.find("Tools").is_ok());
+        assert!(ui.find("Recalibrate the gyros and line the controllers up with the headset.").is_ok());
+        assert!(ui.find("Open Index tool").is_err(), "a tool for another headset is not offered");
+        assert!(matches!(
+            clicked(&app, "Open WMR tuner").as_slice(),
+            [Message::OpenTool(id)] if id == "wmr-tuner"
+        ));
+    }
+
+    #[test]
+    fn without_tools_there_is_no_tools_card() {
+        let app = app_after(runnable_scan(), [Message::Go(Page::Session)]);
+
+        assert!(window(&app).find("Tools").is_err());
+    }
+
+    #[test]
+    fn a_tool_that_was_skipped_is_shown_with_the_reason() {
+        let broken = |tree: &Tree| {
+            fixture::hp_vr1000_ready(tree);
+            tree.file(
+                "/home/vr/.config/vinux/tools.toml",
+                &TOOLS.replace("~/wmr-vr-tuner/start-preview.sh", "start-preview.sh"),
+            );
+        };
+        let app = app_after(scan_of(broken), [Message::Go(Page::Session)]);
+        let mut ui = window(&app);
+
+        assert!(ui.find("Tools").is_ok());
+        assert!(
+            ui.find(
+                "Skipped: /home/vr/.config/vinux/tools.toml: tool `wmr-tuner`: its program must be a full path, \
+                 like `/usr/bin/tuner` or `~/bin/tuner`"
+            )
+            .is_ok()
+        );
+        assert!(ui.find("Open WMR tuner").is_err());
+    }
+
+    #[test]
+    fn opening_a_tool_starts_it_and_says_so() {
+        let (dir, mut app) = app_on(with_tuner);
+
+        drive(&mut app, Message::OpenTool("wmr-tuner".into()));
+
+        assert_eq!(
+            app.notice.as_ref().map(|notice| (notice.good, notice.title.as_str())),
+            Some((true, "Opened WMR tuner."))
+        );
+        let ran = dir.path().join("home/vr/wmr-vr-tuner/start-preview.sh.ran");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !ran.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(std::fs::read_to_string(ran).unwrap(), "--calibrate\n");
+    }
+
+    #[test]
+    fn a_tool_that_could_not_be_started_is_reported() {
+        let missing = |tree: &Tree| {
+            fixture::hp_vr1000_ready(tree);
+            tree.file("/home/vr/.config/vinux/tools.toml", TOOLS);
+        };
+        let (_dir, mut app) = app_on(missing);
+
+        drive(&mut app, Message::OpenTool("wmr-tuner".into()));
+
+        let notice = app.notice.as_ref().expect("a notice");
+        assert_eq!((notice.good, notice.title.as_str()), (false, "Could not open WMR tuner."));
+        assert!(notice.details[0].contains("start-preview.sh could not be started"), "{:?}", notice.details);
+    }
+
+    #[test]
+    fn only_the_plugged_in_headsets_tools_can_be_opened() {
+        let (_dir, mut app) = app_on(with_tuner);
+
+        assert!(run(app.update(Message::OpenTool("index-tool".into()))).is_empty());
+        assert!(run(app.update(Message::OpenTool("nothing".into()))).is_empty());
+        assert!(app.notice.is_none());
+    }
+
+    // ---- The headset's controllers ------------------------------------------
+
+    use crate::view::controllers::NOT_PAIRED_HINT;
+    use vinux_core::controllers::Link;
+    use vinux_core::fixture::FakeController;
+
+    /// A machine that can run VR, with the left controller paired but off and
+    /// the right one connected and reporting its charge.
+    fn left_controller_off(tree: &Tree) {
+        fixture::hp_vr1000_ready(tree);
+        fixture::bluetooth(
+            tree,
+            &[
+                FakeController { connected: false, ..fixture::WMR_LEFT },
+                FakeController { battery: Some(85), ..fixture::WMR_RIGHT },
+            ],
+        );
+    }
+
+    fn left_controller_unpaired(tree: &Tree) {
+        fixture::hp_vr1000_ready(tree);
+        fixture::bluetooth(
+            tree,
+            &[FakeController { paired: false, ..fixture::WMR_LEFT }, fixture::WMR_RIGHT],
+        );
+    }
+
+    #[test]
+    fn the_controllers_card_shows_each_controller_and_offers_what_fits() {
+        let app = app_after(scan_of(left_controller_off), [Message::Go(Page::Controllers)]);
+        let mut ui = window(&app);
+
+        assert!(ui.find("1 of 2 connected").is_ok());
+        assert!(ui.find("HP Windows Mixed Reality Headset (VR1000)").is_ok());
+        assert!(ui.find("Left controller").is_ok());
+        assert!(ui.find("Right controller").is_ok());
+        assert!(ui.find("paired, not connected").is_ok());
+        assert!(ui.find("85%").is_ok(), "the right one shows its charge");
+        assert!(matches!(
+            clicked(&app, "Connect").as_slice(),
+            [Message::Controller(Hand::Left, Want::Connect)]
+        ));
+        assert!(matches!(
+            clicked(&app, "Disconnect").as_slice(),
+            [Message::Controller(Hand::Right, Want::Disconnect)]
+        ));
+    }
+
+    #[test]
+    fn a_controller_that_is_not_paired_says_where_to_pair_it() {
+        let app = app_after(scan_of(left_controller_unpaired), [Message::Go(Page::Controllers)]);
+        let mut ui = window(&app);
+
+        assert!(ui.find("not paired with this PC").is_ok());
+        assert!(ui.find(NOT_PAIRED_HINT).is_ok());
+        assert!(ui.find("Connect").is_err(), "an unpaired controller cannot be connected from here");
+        assert!(ui.find("Disconnect").is_ok(), "the right one, connected, still can be disconnected");
+    }
+
+    #[test]
+    fn without_bluetoothctl_the_card_says_why_it_cannot_see_the_controllers() {
+        let app = app_after(scan_of(fixture::hp_vr1000_ready), [Message::Go(Page::Controllers)]);
+        let mut ui = window(&app);
+
+        assert!(ui.find("Cannot see the controllers").is_ok());
+        assert!(
+            ui.find(
+                "bluetoothctl is not installed, so vinux cannot see the controllers (it comes with BlueZ)"
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn without_a_headset_the_page_says_to_plug_one_in() {
+        let app = app_after(scan_of(|_| {}), [Message::Go(Page::Controllers)]);
+        let mut ui = window(&app);
+
+        assert!(ui.find("No headset plugged in").is_ok());
+        assert!(ui.find("Plug in a headset vinux knows to see its controllers.").is_ok());
+        assert!(ui.find("Left controller").is_err());
+    }
+
+    #[test]
+    fn a_headset_whose_recipe_lists_no_controllers_says_so() {
+        let without = |tree: &Tree| {
+            left_controller_off(tree);
+            let builtin = include_str!("../../../devices/hp-vr1000.toml");
+            let listed = "[[controller]]\nhand = \"left\"\nbluetooth_name = \"Motion controller - Left\"\n\n\
+                          [[controller]]\nhand = \"right\"\nbluetooth_name = \"Motion controller - Right\"\n";
+            assert!(builtin.contains(listed));
+            let trimmed = builtin.replace(listed, "");
+            tree.file("/home/vr/.config/vinux/devices/hp-vr1000.toml", &trimmed);
+        };
+        let app = app_after(scan_of(without), [Message::Go(Page::Controllers)]);
+        let mut ui = window(&app);
+
+        assert!(ui.find("No controllers to manage").is_ok());
+        assert!(
+            ui.find(
+                "The HP Windows Mixed Reality Headset (VR1000) has no controllers vinux knows how to manage."
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn the_controllers_page_can_check_again() {
+        let app = app_after(scan_of(left_controller_off), [Message::Go(Page::Controllers)]);
+
+        assert!(matches!(clicked(&app, "Check again").as_slice(), [Message::Rescan]));
+    }
+
+    #[test]
+    fn the_session_page_leaves_the_controllers_to_their_own_page() {
+        let app = app_after(scan_of(left_controller_off), [Message::Go(Page::Session)]);
+
+        assert!(window(&app).find("Left controller").is_err());
+    }
+
+    #[test]
+    fn connecting_a_controller_connects_it_and_says_so() {
+        let (dir, mut app) = app_on(left_controller_off);
+
+        drive(&mut app, Message::Controller(Hand::Left, Want::Connect));
+
+        assert_eq!(
+            app.notice.as_ref().map(|notice| (notice.good, notice.title.as_str())),
+            Some((true, "Connected the left controller."))
+        );
+        assert_eq!(
+            fixture::bluetooth_asked(&Tree::new(dir.path())),
+            format!("--timeout 15 connect {}\n", fixture::WMR_LEFT.address)
+        );
+        let links: Vec<Link> = app.scan.as_ref().unwrap().controllers.iter().map(|seen| seen.link).collect();
+        assert_eq!(links, [Link::Connected, Link::Connected], "scanned again afterwards");
+        assert_eq!(app.controller_busy, None);
+        let _ = app.update(Message::Go(Page::Controllers));
+        assert!(
+            window(&app).find("Connected the left controller.").is_ok(),
+            "said on the page it was asked on"
+        );
+    }
+
+    #[test]
+    fn a_connection_bluetooth_refuses_is_reported_with_its_answer() {
+        let refusing = |tree: &Tree| {
+            left_controller_off(tree);
+            fixture::bluetooth_refuses(
+                tree,
+                "Failed to connect: org.bluez.Error.Failed br-connection-page-timeout",
+            );
+        };
+        let (_dir, mut app) = app_on(refusing);
+
+        drive(&mut app, Message::Controller(Hand::Left, Want::Connect));
+
+        let notice = app.notice.as_ref().expect("a notice");
+        assert_eq!((notice.good, notice.title.as_str()), (false, "Could not connect the left controller."));
+        assert_eq!(
+            notice.details,
+            [
+                "bluetoothctl connect failed: Failed to connect: org.bluez.Error.Failed br-connection-page-timeout"
+            ]
+        );
+        assert_eq!(app.controller_busy, None);
+    }
+
+    #[test]
+    fn while_a_controller_is_being_connected_its_button_waits_and_no_other_starts() {
+        let (_dir, mut app) = app_on(left_controller_off);
+        let _ = app.update(Message::Go(Page::Controllers));
+
+        let started = app.update(Message::Controller(Hand::Left, Want::Connect));
+
+        assert!(window(&app).find("Connecting…").is_ok());
+        assert!(clicked(&app, "Connecting…").is_empty());
+        assert!(clicked(&app, "Disconnect").is_empty(), "one request at a time");
+        assert!(run(app.update(Message::Controller(Hand::Right, Want::Disconnect))).is_empty());
+        drop(started);
+    }
+
+    #[test]
+    fn a_request_a_controller_cannot_take_is_ignored() {
+        let (dir, mut app) = app_on(left_controller_off);
+
+        assert!(run(app.update(Message::Controller(Hand::Right, Want::Connect))).is_empty());
+        assert!(run(app.update(Message::Controller(Hand::Left, Want::Disconnect))).is_empty());
+        assert!(app.notice.is_none());
+        assert_eq!(app.controller_busy, None);
+        assert_eq!(fixture::bluetooth_asked(&Tree::new(dir.path())), "");
+    }
+
+    // ---- A runtime left running outside vinux -------------------------------
+
+    /// A machine that could run VR but for a `monado-service` with id `pid`.
+    fn with_stray(dir: &std::path::Path, pid: u32) -> Host {
+        let tree = Tree::new(dir);
+        let host = runnable(&tree);
+        tree.file(&format!("/proc/{pid}/comm"), "monado-service\n");
+        host
+    }
+
+    #[test]
+    fn a_runtime_running_outside_vinux_can_be_stopped_from_the_overview() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app_after(Scan::of(&with_stray(dir.path(), 4242)), [Message::Go(Page::Home)]);
+        let mut ui = window(&app);
+
+        assert!(ui.find("VR cannot start yet").is_ok());
+        assert!(
+            ui.find("A VR runtime is already running outside vinux (monado-service, process 4242).").is_ok()
+        );
+        assert!(matches!(clicked(&app, "Stop monado-service").as_slice(), [Message::StopStray]));
+        assert!(ui.find("Start VR").is_err(), "stopping it is the one thing to do");
+    }
+
+    #[test]
+    fn nothing_is_offered_to_stop_when_something_else_stands_in_the_way() {
+        let app = app_after(scan_of(fixture::hp_vr1000_fresh), [Message::Go(Page::Home)]);
+
+        assert_eq!(app.scan.as_ref().unwrap().stray, None);
+        assert!(window(&app).find("Stop monado-service").is_err());
+        let mut idle = home_after([]);
+        assert!(run(idle.update(Message::StopStray)).is_empty(), "nothing stray, nothing to stop");
+    }
+
+    #[test]
+    fn stopping_the_stray_runtime_says_so_and_looks_again() {
+        let mut runtime = std::process::Command::new("sh")
+            .args(["-c", "trap 'exit 0' TERM; for _ in $(seq 400); do sleep 0.05; done"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let pid = runtime.id();
+        let reaper = std::thread::spawn(move || runtime.wait().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::on(with_stray(dir.path(), pid));
+        drive(&mut app, Message::Rescan);
+
+        let task = app.update(Message::StopStray);
+
+        let after = run(task);
+        assert!(
+            matches!(after.as_slice(), [Message::StrayStopped(program, Ok(1))] if program == "monado-service")
+        );
+        assert_eq!(reaper.join().unwrap().code(), Some(0), "it was asked to stop, and did");
+        let next = run(app.update(after.into_iter().next().unwrap()));
+        assert_eq!(
+            app.notice.as_ref().map(|notice| (notice.good, notice.title.as_str(), notice.details.clone())),
+            Some((true, "Stopped monado-service.", vec!["1 process stopped.".to_owned()]))
+        );
+        assert!(next.iter().any(|message| matches!(message, Message::Scanned(_))), "it looks again");
+    }
+
+    #[test]
+    fn the_runtime_of_a_session_that_is_stopping_is_not_offered_as_stray() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App { program: Some("/usr/bin/vinux".into()), ..home_after([]) };
+        let _ = app.update(vr(session::Message::Start));
+        let _ = app.update(said(&Event::Ready { seconds: 0.9 }));
+        let _ = app.update(vr(session::Message::Stop));
+        assert_eq!(app.session.phase, Phase::Stopping);
+
+        // While it shuts down, its runtime is still there for a scan to find.
+        let _ = app.update(Message::Scanned(Box::new(Scan::of(&with_stray(dir.path(), 4242)))));
+
+        assert!(window(&app).find("Stop monado-service").is_err(), "its own runtime is not a stray");
+    }
+
+    #[test]
+    fn a_stray_that_could_not_be_stopped_is_reported() {
+        let mut app = home_after([]);
+
+        let _ =
+            app.update(Message::StrayStopped("monado-service".into(), Err("Operation not permitted".into())));
+
+        assert_eq!(notice_title(&app), Some("Could not stop monado-service."));
+    }
+
     // ---- WayVR -------------------------------------------------------------
 
     fn wayvr_ready_scan() -> Scan {
@@ -1440,6 +1981,7 @@ mod tests {
 
         assert!(matches!(click(&app, "Home").as_slice(), [Message::Go(Page::Home)]));
         assert!(matches!(click(&app, "Session").as_slice(), [Message::Go(Page::Session)]));
+        assert!(matches!(click(&app, "Controllers").as_slice(), [Message::Go(Page::Controllers)]));
         assert!(matches!(click(&app, "Live").as_slice(), [Message::OpenLive]));
         assert!(click(&app, "Doctor").is_empty(), "the page shown is not a place to go");
 
@@ -1749,6 +2291,11 @@ mod tests {
                 let _ = app.update(wayvr(wayvr::Message::Line(Line::Text("anything".into()))));
                 app
             }),
+            ("controllers", app_after(scan_of(left_controller_off), [Message::Go(Page::Controllers)])),
+            (
+                "controllers-no-bluetoothctl",
+                app_after(scan_of(fixture::hp_vr1000_ready), [Message::Go(Page::Controllers)]),
+            ),
             ("doctor", app_after(scan_of(FIXABLE), [])),
             ("review", app_after(scan_of(FIXABLE), [Message::ReviewFix, Message::IncludeOptional(true)])),
         ];

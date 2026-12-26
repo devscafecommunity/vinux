@@ -44,6 +44,49 @@ pub struct Recipe {
     /// the runtime as it comes.
     #[serde(default, rename = "mode")]
     pub modes: Vec<Mode>,
+    /// Motion controllers that pair with the PC over Bluetooth.
+    #[serde(default, rename = "controller")]
+    pub controllers: Vec<Controller>,
+}
+
+/// A motion controller the headset uses, paired with the PC's own Bluetooth.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Controller {
+    pub hand: Hand,
+    /// The name it announces over Bluetooth, which tells it apart from the
+    /// other hand's.
+    pub bluetooth_name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Hand {
+    Left,
+    Right,
+}
+
+/// Every hand: its id in recipes and on the command line, and its name.
+const HANDS: &[(Hand, &str, &str)] = &[(Hand::Left, "left", "Left"), (Hand::Right, "right", "Right")];
+
+impl Hand {
+    fn entry(self) -> (Hand, &'static str, &'static str) {
+        *HANDS.iter().find(|(hand, ..)| *hand == self).expect("every hand is in HANDS")
+    }
+
+    /// `left`, as recipes and the command line write it.
+    pub fn id(self) -> &'static str {
+        self.entry().1
+    }
+
+    /// `Left`, for people.
+    pub fn name(self) -> &'static str {
+        self.entry().2
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        HANDS.iter().find(|(_, known, _)| *known == id).map(|(hand, ..)| *hand)
+    }
 }
 
 /// One way to run a headset: a name for a set of environment variables the
@@ -165,6 +208,8 @@ pub enum RecipeError {
     UnknownCapability { file: String, id: String, capability: String },
     #[error("{file}: mode `{mode}`: {problem}")]
     BadMode { file: String, mode: String, problem: String },
+    #[error("{file}: controller `{hand}`: {problem}")]
+    BadController { file: String, hand: &'static str, problem: &'static str },
 }
 
 /// Every recipe vinux knows on this machine.
@@ -184,7 +229,8 @@ struct Header {
 type Rule = fn(&str, &Recipe) -> Option<RecipeError>;
 
 /// Checks a parsed recipe must pass before it enters the catalog.
-const RULES: &[Rule] = &[file_name_id, detectable, unique_requirement_ids, known_capabilities, sound_modes];
+const RULES: &[Rule] =
+    &[file_name_id, detectable, unique_requirement_ids, known_capabilities, sound_modes, sound_controllers];
 
 /// Whether `id` is safe to build file names and udev labels from.
 pub fn is_valid_id(id: &str) -> bool {
@@ -255,6 +301,29 @@ fn sound_modes(file: &str, recipe: &Recipe) -> Option<RecipeError> {
         .iter()
         .find_map(|mode| MODE_RULES.iter().find_map(|rule| rule(mode)).map(|problem| bad(mode, problem)));
     broken.or_else(|| repeated.map(|mode| bad(mode, "its id is used more than once".to_owned())))
+}
+
+/// What can be wrong with one controller, each as a sentence about it.
+const CONTROLLER_RULES: &[fn(&Controller) -> Option<&'static str>] = &[
+    |controller| controller.bluetooth_name.is_empty().then_some("it has no Bluetooth name"),
+    |controller| {
+        let multiline = controller.bluetooth_name.contains(['\0', '\n']);
+        multiline.then_some("its Bluetooth name is not one line")
+    },
+];
+
+fn sound_controllers(file: &str, recipe: &Recipe) -> Option<RecipeError> {
+    let bad = |controller: &Controller, problem| RecipeError::BadController {
+        file: file.to_owned(),
+        hand: controller.hand.id(),
+        problem,
+    };
+    let mut seen = BTreeSet::new();
+    let repeated = recipe.controllers.iter().find(|controller| !seen.insert(controller.hand));
+    let broken = recipe.controllers.iter().find_map(|controller| {
+        CONTROLLER_RULES.iter().find_map(|rule| rule(controller)).map(|problem| bad(controller, problem))
+    });
+    broken.or_else(|| repeated.map(|controller| bad(controller, "its hand is used more than once")))
 }
 
 impl Recipe {
@@ -532,6 +601,72 @@ mod tests {
         for (modes, problem) in cases {
             assert_eq!(error_for(&format!("{MINIMAL}{modes}")), format!("test.toml: {problem}"));
         }
+    }
+
+    const CONTROLLERS: &str = r#"
+        [[controller]]
+        hand = "left"
+        bluetooth_name = "Motion controller - Left"
+
+        [[controller]]
+        hand = "right"
+        bluetooth_name = "Motion controller - Right"
+    "#;
+
+    #[test]
+    fn controllers_are_known_by_hand_and_bluetooth_name() {
+        let recipe = Recipe::parse("test.toml", &format!("{MINIMAL}{CONTROLLERS}")).unwrap();
+
+        let hands: Vec<Hand> = recipe.controllers.iter().map(|controller| controller.hand).collect();
+        assert_eq!(hands, [Hand::Left, Hand::Right]);
+        assert_eq!(recipe.controllers[1].bluetooth_name, "Motion controller - Right");
+        assert!(Recipe::parse("test.toml", MINIMAL).unwrap().controllers.is_empty());
+    }
+
+    #[test]
+    fn the_builtin_vr1000_has_its_two_motion_controllers() {
+        let catalog = Catalog::builtin();
+        let controllers = &catalog.get("hp-vr1000").unwrap().controllers;
+
+        let named: Vec<(Hand, &str)> = controllers
+            .iter()
+            .map(|controller| (controller.hand, controller.bluetooth_name.as_str()))
+            .collect();
+        assert_eq!(
+            named,
+            [(Hand::Left, "Motion controller - Left"), (Hand::Right, "Motion controller - Right")]
+        );
+    }
+
+    #[test]
+    fn rejects_controllers_that_could_not_be_told_apart() {
+        let cases = [
+            (
+                CONTROLLERS.replace("\"right\"", "\"left\""),
+                "controller `left`: its hand is used more than once",
+            ),
+            (
+                CONTROLLERS.replace("\"Motion controller - Right\"", "\"\""),
+                "controller `right`: it has no Bluetooth name",
+            ),
+            (
+                CONTROLLERS.replace("Motion controller - Left", "Motion\\ncontroller"),
+                "controller `left`: its Bluetooth name is not one line",
+            ),
+        ];
+
+        for (controllers, problem) in cases {
+            assert_eq!(error_for(&format!("{MINIMAL}{controllers}")), format!("test.toml: {problem}"));
+        }
+    }
+
+    #[test]
+    fn a_hand_has_a_name_and_an_id() {
+        assert_eq!((Hand::Left.id(), Hand::Left.name()), ("left", "Left"));
+        assert_eq!((Hand::Right.id(), Hand::Right.name()), ("right", "Right"));
+        assert_eq!(Hand::from_id("right"), Some(Hand::Right));
+        assert_eq!(Hand::from_id("left"), Some(Hand::Left));
+        assert_eq!(Hand::from_id("middle"), None);
     }
 
     #[test]

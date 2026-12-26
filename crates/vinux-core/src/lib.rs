@@ -6,6 +6,7 @@
 
 pub mod caps;
 pub mod check;
+pub mod controllers;
 pub mod doctor;
 pub mod fix;
 #[cfg(any(test, feature = "fixture"))]
@@ -16,6 +17,7 @@ pub mod recipe;
 pub mod render;
 pub mod run;
 pub mod system;
+pub mod tools;
 pub mod usb;
 pub mod wayvr;
 
