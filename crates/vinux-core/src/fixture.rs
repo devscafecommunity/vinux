@@ -221,6 +221,94 @@ pub fn fake_runtime(tree: &Tree, behaviour: FakeRuntime) {
     tree.executable("/usr/bin/monado-service", script).file(&format!("{}/.keep", RUNTIME_DIR.1), "");
 }
 
+/// A Bluetooth device the stand-in for `bluetoothctl` knows about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FakeController {
+    pub name: &'static str,
+    pub address: &'static str,
+    pub paired: bool,
+    pub connected: bool,
+    /// Charge in percent, when the device reports it.
+    pub battery: Option<u8>,
+}
+
+/// The HP VR1000's left motion controller, paired and connected.
+pub const WMR_LEFT: FakeController = FakeController {
+    name: "Motion controller - Left",
+    address: "D8:C4:97:6B:A9:F3",
+    paired: true,
+    connected: true,
+    battery: None,
+};
+
+/// The HP VR1000's right motion controller, paired and connected.
+pub const WMR_RIGHT: FakeController =
+    FakeController { name: "Motion controller - Right", address: "D8:C4:97:6B:AE:C3", ..WMR_LEFT };
+
+/// Where the stand-in for `bluetoothctl` keeps what it knows and what it
+/// was asked.
+const BLUETOOTH_STATE: &str = "/usr/bin/bluetoothctl.d";
+
+/// Answers `devices` and `info` from its state, and for `--timeout N
+/// connect|disconnect <address>` notes the request, then connects or
+/// disconnects the device, or prints the `refuse` file and fails.
+const FAKE_BLUETOOTHCTL: &str = r#"#!/bin/sh
+d="$0.d"
+case "$1" in
+devices) cat "$d/devices" ;;
+info)
+    if [ -f "$d/$2" ]; then cat "$d/$2"; else echo "Device $2 not available"; exit 1; fi ;;
+--timeout)
+    echo "$@" >> "$d/asked"
+    if [ -f "$d/refuse" ]; then cat "$d/refuse"; exit 1; fi
+    case "$3" in
+    connect) from=no; to=yes; said="Connection successful" ;;
+    disconnect) from=yes; to=no; said="Successful disconnected" ;;
+    esac
+    sed "s/Connected: $from/Connected: $to/" "$d/$4" > "$d/$4.tmp" && mv "$d/$4.tmp" "$d/$4"
+    echo "$said" ;;
+esac
+"#;
+
+/// Puts a stand-in for BlueZ's `bluetoothctl` on the machine that knows
+/// `devices`, and forgets any request made of it before.
+pub fn bluetooth(tree: &Tree, devices: &[FakeController]) {
+    let yes_no = |flag: bool| if flag { "yes" } else { "no" };
+    let listed: String =
+        devices.iter().map(|device| format!("Device {} {}\n", device.address, device.name)).collect();
+    tree.executable("/usr/bin/bluetoothctl", FAKE_BLUETOOTHCTL)
+        .file(&format!("{BLUETOOTH_STATE}/devices"), &listed);
+    for device in devices {
+        let battery = device
+            .battery
+            .map(|percent| format!("\tBattery Percentage: 0x{percent:02x} ({percent})\n"))
+            .unwrap_or_default();
+        let info = format!(
+            "Device {address} (public)\n\tName: {name}\n\tAlias: {name}\n\tPaired: {paired}\n\tConnected: {connected}\n{battery}",
+            address = device.address,
+            name = device.name,
+            paired = yes_no(device.paired),
+            connected = yes_no(device.connected),
+        );
+        tree.file(&format!("{BLUETOOTH_STATE}/{}", device.address), &info);
+    }
+    for stale in ["asked", "refuse"] {
+        let _ = fs::remove_file(tree.at(&format!("{BLUETOOTH_STATE}/{stale}")));
+    }
+}
+
+/// Makes the stand-in for `bluetoothctl` refuse every connect and
+/// disconnect, answering `reply`.
+pub fn bluetooth_refuses(tree: &Tree, reply: &str) {
+    tree.file(&format!("{BLUETOOTH_STATE}/refuse"), &format!("{reply}\n"));
+}
+
+/// What the stand-in for `bluetoothctl` was asked to connect or disconnect,
+/// one request a line.
+pub fn bluetooth_asked(tree: &Tree) -> String {
+    fs::read_to_string(tree.at(&format!("{BLUETOOTH_STATE}/asked"))).unwrap_or_default()
+}
+
 /// Seconds the demo session lasts. It ends where it began, so it can loop.
 pub const LIVE_SESSION_SECONDS: f64 = 6.0;
 

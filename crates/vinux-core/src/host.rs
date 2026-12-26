@@ -299,6 +299,16 @@ impl Host {
         }
     }
 
+    /// Runs `program` (a path on this host) with `args`, without input, and
+    /// returns what it wrote. In a captured tree the program is the tree's
+    /// own, so a test can put a stand-in there.
+    pub fn output(&self, program: impl AsRef<Path>, args: &[&str]) -> io::Result<std::process::Output> {
+        std::process::Command::new(self.resolve(program))
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+    }
+
     /// Runs a command to completion. A captured tree has no system to run
     /// commands against, so there it does nothing.
     pub fn run(&self, program: &str, args: &[String]) -> io::Result<()> {

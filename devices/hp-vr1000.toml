@@ -111,6 +111,20 @@ id = "room-scale"
 name = "Room scale"
 description = "Follows you through the room with the headset's cameras and Basalt. The world can drift or orbit until tracking locks."
 
+# --- Motion controllers ----------------------------------------------------
+# They pair with the PC's own Bluetooth, not through the headset. Monado's WMR
+# driver tells the hands apart by these names (`wmr_common.h`,
+# `WMR_CONTROLLER_LEFT_PRODUCT_STRING` and `..._RIGHT_...`); they are what the
+# controllers announce.
+
+[[controller]]
+hand = "left"
+bluetooth_name = "Motion controller - Left"
+
+[[controller]]
+hand = "right"
+bluetooth_name = "Motion controller - Right"
+
 # --- Things that go wrong even when every check passes -------------------
 
 [[known_issue]]
