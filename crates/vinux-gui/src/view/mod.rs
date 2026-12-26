@@ -4,7 +4,7 @@ mod home;
 mod live;
 mod report;
 mod review;
-mod session;
+pub(crate) mod session;
 mod widgets;
 
 use iced::widget::{button, column, container, row, scrollable, space, text};
@@ -32,9 +32,14 @@ pub fn view(app: &App) -> El<'_> {
         (Screen::Live, _) => live::view(&app.live),
         (_, None) => page(hero_card(style::TEXT_FAINT, "Checking this machine…", Vec::new(), Vec::new())),
         (Screen::Home, Some(scan)) => page(home::view(scan, &app.session, &status)),
-        (Screen::Session, Some(scan)) => {
-            page(session::view(scan, &app.session, &status, &app.wayvr_status()))
-        }
+        (Screen::Session, Some(scan)) => page(session::view(
+            scan,
+            &app.session,
+            &status,
+            &app.wayvr_status(),
+            app.controller_busy,
+            app.notice.as_ref(),
+        )),
         (Screen::Report, Some(scan)) => {
             page(column![report_tools(app, scan), report::view(scan, app.notice.as_ref())].spacing(12).into())
         }

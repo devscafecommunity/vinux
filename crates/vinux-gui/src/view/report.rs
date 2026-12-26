@@ -37,7 +37,7 @@ pub fn view<'a>(scan: &'a Scan, notice: Option<&'a Notice>) -> El<'a> {
 // ---- notice --------------------------------------------------------------
 
 /// How the last job went.
-fn notice_card(notice: &Notice) -> El<'_> {
+pub(super) fn notice_card(notice: &Notice) -> El<'_> {
     let tint = if notice.good { style::OK } else { style::FAIL };
     let details = notice.details.iter().map(|detail| dim(detail));
     let words = column![text(&notice.title).size(15).font(SEMIBOLD)].extend(details).spacing(4);

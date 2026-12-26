@@ -4,11 +4,12 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use iced::{Element, Subscription, Task, Theme};
+use vinux_core::controllers::{self, Seen, Want};
 use vinux_core::doctor::{self, Report};
 use vinux_core::fix::{self, Applied, Outcome, Plan, Prompt, Request};
-use vinux_core::recipe::Mode;
+use vinux_core::recipe::{Hand, Mode};
 use vinux_core::tools::{self, Tool, Tools};
-use vinux_core::{Host, render, run};
+use vinux_core::{Catalog, Host, render, run};
 
 use crate::feed::{Feed, Source};
 use crate::{live, session, style, view, wayvr};
@@ -42,15 +43,26 @@ pub struct Scan {
     pub tools: Vec<Tool>,
     /// Tools in the user's file that were skipped, with the reason.
     pub tool_errors: Vec<String>,
+    /// The plugged-in headset's controllers, as the PC's Bluetooth sees them.
+    pub controllers: Vec<Seen>,
+    /// Why the controllers could not be seen.
+    pub controllers_error: Option<String>,
 }
 
 impl Scan {
     pub fn of(host: &Host) -> Self {
         let report = doctor::run(host);
-        let declared = Tools::load(host);
+        let declared_tools = Tools::load(host);
         let headset = report.headsets.first().map(|headset| headset.id.as_str());
         let tools =
-            headset.map_or_else(Vec::new, |id| declared.for_device(id).into_iter().cloned().collect());
+            headset.map_or_else(Vec::new, |id| declared_tools.for_device(id).into_iter().cloned().collect());
+        let declared = headset
+            .and_then(|id| Catalog::load(host).get(id).map(|recipe| recipe.controllers.clone()))
+            .unwrap_or_default();
+        let (seen, controllers_error) = match controllers::look(host, &declared) {
+            Ok(seen) => (seen, None),
+            Err(error) => (Vec::new(), Some(error.to_string())),
+        };
         let blocked = run::plan(host, None).err();
         let stray = match &blocked {
             Some(run::Blocked::RuntimeRunning { program, .. }) => Some(program.clone()),
@@ -69,7 +81,9 @@ impl Scan {
                 .err()
                 .map(|blocked| blocked.to_string()),
             tools,
-            tool_errors: declared.errors,
+            tool_errors: declared_tools.errors,
+            controllers: seen,
+            controllers_error,
         }
     }
 }
@@ -157,6 +171,8 @@ pub struct App {
     program: Option<PathBuf>,
     /// How many times the live view has asked for its stream.
     live_attempt: u32,
+    /// The controller being connected or disconnected, and which of the two.
+    pub(crate) controller_busy: Option<(Hand, Want)>,
 }
 
 #[derive(Debug, Clone)]
@@ -208,6 +224,10 @@ pub enum Message {
     OpenTool(String),
     /// A tool, by its name, was started or could not be.
     ToolOpened(String, Result<(), String>),
+    /// Connect or disconnect one of the plugged-in headset's controllers.
+    Controller(Hand, Want),
+    /// A controller was connected or disconnected, or could not be.
+    ControllerChanged(Hand, Want, Result<(), String>),
 }
 
 /// Looks at the machine off the UI thread.
@@ -222,6 +242,12 @@ fn carry_out(host: &Host, job: Job, request: Request) -> Task<Message> {
     let run =
         async move { fix::perform(&host, &request, Prompt::Desktop).map_err(|error| error.to_string()) };
     Task::perform(run, move |result| Message::Finished(job, result))
+}
+
+/// `Connected`.
+fn capitalised(word: &str) -> String {
+    let mut chars = word.chars();
+    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }
 
 /// `1 change`, `2 changes`.
@@ -289,6 +315,7 @@ impl App {
             wayvr: wayvr::Session::default(),
             program: None,
             live_attempt: 0,
+            controller_busy: None,
         }
     }
 
@@ -323,6 +350,8 @@ impl App {
             Message::StrayStopped(program, stopped) => self.stray_stopped(program, stopped),
             Message::OpenTool(id) => self.open_tool(&id),
             Message::ToolOpened(name, opened) => self.tool_opened(name, opened),
+            Message::Controller(hand, want) => self.change_controller(hand, want),
+            Message::ControllerChanged(hand, want, changed) => self.controller_changed(hand, want, changed),
             Message::Wayvr(message) => self.open_wayvr(message),
             Message::WayvrCloseAsked(asked) => self.wayvr_close_asked(asked),
         }
@@ -522,6 +551,36 @@ impl App {
             Err(why) => Notice { good: false, title: format!("Could not open {name}."), details: vec![why] },
         });
         Task::none()
+    }
+
+    /// Connects or disconnects one controller, if it can take that request
+    /// now and no other is under way. Anything else is ignored.
+    fn change_controller(&mut self, hand: Hand, want: Want) -> Task<Message> {
+        let seen = self.scan.as_ref().and_then(|scan| scan.controllers.iter().find(|seen| seen.hand == hand));
+        let Some(seen) = seen.filter(|seen| seen.can(want) && self.controller_busy.is_none()).cloned() else {
+            return Task::none();
+        };
+        self.controller_busy = Some((hand, want));
+        let host = self.host.clone();
+        let change =
+            async move { controllers::change(&host, &seen, want).map_err(|error| error.to_string()) };
+        Task::perform(change, move |changed| Message::ControllerChanged(hand, want, changed))
+    }
+
+    fn controller_changed(&mut self, hand: Hand, want: Want, changed: Result<(), String>) -> Task<Message> {
+        self.controller_busy = None;
+        let what = format!("the {} controller", hand.name().to_lowercase());
+        self.notice = Some(match changed {
+            Ok(()) => Notice {
+                good: true,
+                title: format!("{} {what}.", capitalised(want.done())),
+                details: Vec::new(),
+            },
+            Err(why) => {
+                Notice { good: false, title: format!("Could not {} {what}.", want.id()), details: vec![why] }
+            }
+        });
+        scan(&self.host)
     }
 
     /// Whether WayVR could be opened or closed from here right now: its own
@@ -1502,6 +1561,157 @@ mod tests {
         assert!(run(app.update(Message::OpenTool("index-tool".into()))).is_empty());
         assert!(run(app.update(Message::OpenTool("nothing".into()))).is_empty());
         assert!(app.notice.is_none());
+    }
+
+    // ---- The headset's controllers ------------------------------------------
+
+    use crate::view::session::NOT_PAIRED_HINT;
+    use vinux_core::controllers::Link;
+    use vinux_core::fixture::FakeController;
+
+    /// A machine that can run VR, with the left controller paired but off and
+    /// the right one connected and reporting its charge.
+    fn left_controller_off(tree: &Tree) {
+        fixture::hp_vr1000_ready(tree);
+        fixture::bluetooth(
+            tree,
+            &[
+                FakeController { connected: false, ..fixture::WMR_LEFT },
+                FakeController { battery: Some(85), ..fixture::WMR_RIGHT },
+            ],
+        );
+    }
+
+    fn left_controller_unpaired(tree: &Tree) {
+        fixture::hp_vr1000_ready(tree);
+        fixture::bluetooth(
+            tree,
+            &[FakeController { paired: false, ..fixture::WMR_LEFT }, fixture::WMR_RIGHT],
+        );
+    }
+
+    #[test]
+    fn the_controllers_card_shows_each_controller_and_offers_what_fits() {
+        let app = app_after(scan_of(left_controller_off), [Message::Go(Page::Session)]);
+        let mut ui = window(&app);
+
+        assert!(ui.find("Controllers").is_ok());
+        assert!(ui.find("Left controller").is_ok());
+        assert!(ui.find("paired, not connected").is_ok());
+        assert!(ui.find("connected, battery 85%").is_ok());
+        assert!(matches!(
+            clicked(&app, "Connect").as_slice(),
+            [Message::Controller(Hand::Left, Want::Connect)]
+        ));
+        assert!(matches!(
+            clicked(&app, "Disconnect").as_slice(),
+            [Message::Controller(Hand::Right, Want::Disconnect)]
+        ));
+    }
+
+    #[test]
+    fn a_controller_that_is_not_paired_says_where_to_pair_it() {
+        let app = app_after(scan_of(left_controller_unpaired), [Message::Go(Page::Session)]);
+        let mut ui = window(&app);
+
+        assert!(ui.find("not paired with this PC").is_ok());
+        assert!(ui.find(NOT_PAIRED_HINT).is_ok());
+        assert!(ui.find("Connect").is_err(), "an unpaired controller cannot be connected from here");
+        assert!(ui.find("Disconnect").is_ok(), "the right one, connected, still can be disconnected");
+    }
+
+    #[test]
+    fn without_bluetoothctl_the_card_says_why_it_cannot_see_the_controllers() {
+        let app = app_after(scan_of(fixture::hp_vr1000_ready), [Message::Go(Page::Session)]);
+        let mut ui = window(&app);
+
+        assert!(ui.find("Controllers").is_ok());
+        assert!(
+            ui.find(
+                "bluetoothctl is not installed, so vinux cannot see the controllers (it comes with BlueZ)"
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn without_a_headset_there_is_no_controllers_card() {
+        let app = app_after(scan_of(|_| {}), [Message::Go(Page::Session)]);
+
+        assert!(window(&app).find("Controllers").is_err());
+    }
+
+    #[test]
+    fn connecting_a_controller_connects_it_and_says_so() {
+        let (dir, mut app) = app_on(left_controller_off);
+
+        drive(&mut app, Message::Controller(Hand::Left, Want::Connect));
+
+        assert_eq!(
+            app.notice.as_ref().map(|notice| (notice.good, notice.title.as_str())),
+            Some((true, "Connected the left controller."))
+        );
+        assert_eq!(
+            fixture::bluetooth_asked(&Tree::new(dir.path())),
+            format!("--timeout 15 connect {}\n", fixture::WMR_LEFT.address)
+        );
+        let links: Vec<Link> = app.scan.as_ref().unwrap().controllers.iter().map(|seen| seen.link).collect();
+        assert_eq!(links, [Link::Connected, Link::Connected], "scanned again afterwards");
+        assert_eq!(app.controller_busy, None);
+        let _ = app.update(Message::Go(Page::Session));
+        assert!(
+            window(&app).find("Connected the left controller.").is_ok(),
+            "said on the page it was asked on"
+        );
+    }
+
+    #[test]
+    fn a_connection_bluetooth_refuses_is_reported_with_its_answer() {
+        let refusing = |tree: &Tree| {
+            left_controller_off(tree);
+            fixture::bluetooth_refuses(
+                tree,
+                "Failed to connect: org.bluez.Error.Failed br-connection-page-timeout",
+            );
+        };
+        let (_dir, mut app) = app_on(refusing);
+
+        drive(&mut app, Message::Controller(Hand::Left, Want::Connect));
+
+        let notice = app.notice.as_ref().expect("a notice");
+        assert_eq!((notice.good, notice.title.as_str()), (false, "Could not connect the left controller."));
+        assert_eq!(
+            notice.details,
+            [
+                "bluetoothctl connect failed: Failed to connect: org.bluez.Error.Failed br-connection-page-timeout"
+            ]
+        );
+        assert_eq!(app.controller_busy, None);
+    }
+
+    #[test]
+    fn while_a_controller_is_being_connected_its_button_waits_and_no_other_starts() {
+        let (_dir, mut app) = app_on(left_controller_off);
+        let _ = app.update(Message::Go(Page::Session));
+
+        let started = app.update(Message::Controller(Hand::Left, Want::Connect));
+
+        assert!(window(&app).find("Connecting…").is_ok());
+        assert!(clicked(&app, "Connecting…").is_empty());
+        assert!(clicked(&app, "Disconnect").is_empty(), "one request at a time");
+        assert!(run(app.update(Message::Controller(Hand::Right, Want::Disconnect))).is_empty());
+        drop(started);
+    }
+
+    #[test]
+    fn a_request_a_controller_cannot_take_is_ignored() {
+        let (dir, mut app) = app_on(left_controller_off);
+
+        assert!(run(app.update(Message::Controller(Hand::Right, Want::Connect))).is_empty());
+        assert!(run(app.update(Message::Controller(Hand::Left, Want::Disconnect))).is_empty());
+        assert!(app.notice.is_none());
+        assert_eq!(app.controller_busy, None);
+        assert_eq!(fixture::bluetooth_asked(&Tree::new(dir.path())), "");
     }
 
     // ---- A runtime left running outside vinux -------------------------------
