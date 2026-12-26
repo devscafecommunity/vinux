@@ -103,6 +103,25 @@ Say in the description what the user gets and what they give up. A mode may not 
 `LD_*` variables that decide what code the runtime loads. A recipe without modes gets one, *Default*, that
 starts the runtime as it comes.
 
+### `[[controller]]`: motion controllers that pair over Bluetooth
+
+Optional. List the controllers that pair with the PC's own Bluetooth (not through the headset), one per
+hand, by the name they announce. The session page and `vinux controllers` use them to show whether each one
+is paired and connected, and to connect or disconnect it.
+
+```toml
+[[controller]]
+hand = "left"                               # left or right, each at most once
+bluetooth_name = "Motion controller - Left" # what the controller announces; take it from the driver
+
+[[controller]]
+hand = "right"
+bluetooth_name = "Motion controller - Right"
+```
+
+Take the names from the runtime's driver, the way it tells the hands apart (for WMR, Monado's
+`wmr_common.h`), not from your own controllers' aliases.
+
 ### `[[known_issue]]`: what goes wrong even when every check passes
 
 ```toml
