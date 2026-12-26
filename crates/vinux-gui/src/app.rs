@@ -126,6 +126,8 @@ pub(crate) enum Screen {
     Live,
     /// The VR session: its state, the modes and what the runtime writes.
     Session,
+    /// The headset's motion controllers.
+    Controllers,
 }
 
 /// The pages the sidebar leads to that need nothing done on the way in.
@@ -134,6 +136,7 @@ pub enum Page {
     Home,
     Doctor,
     Session,
+    Controllers,
 }
 
 /// The two things vinux does with administrator rights.
@@ -676,6 +679,7 @@ impl Page {
             Self::Home => Screen::Home,
             Self::Doctor => Screen::Report,
             Self::Session => Screen::Session,
+            Self::Controllers => Screen::Controllers,
         }
     }
 }
@@ -1565,7 +1569,7 @@ mod tests {
 
     // ---- The headset's controllers ------------------------------------------
 
-    use crate::view::session::NOT_PAIRED_HINT;
+    use crate::view::controllers::NOT_PAIRED_HINT;
     use vinux_core::controllers::Link;
     use vinux_core::fixture::FakeController;
 
@@ -1592,13 +1596,15 @@ mod tests {
 
     #[test]
     fn the_controllers_card_shows_each_controller_and_offers_what_fits() {
-        let app = app_after(scan_of(left_controller_off), [Message::Go(Page::Session)]);
+        let app = app_after(scan_of(left_controller_off), [Message::Go(Page::Controllers)]);
         let mut ui = window(&app);
 
-        assert!(ui.find("Controllers").is_ok());
+        assert!(ui.find("1 of 2 connected").is_ok());
+        assert!(ui.find("HP Windows Mixed Reality Headset (VR1000)").is_ok());
         assert!(ui.find("Left controller").is_ok());
+        assert!(ui.find("Right controller").is_ok());
         assert!(ui.find("paired, not connected").is_ok());
-        assert!(ui.find("connected, battery 85%").is_ok());
+        assert!(ui.find("85%").is_ok(), "the right one shows its charge");
         assert!(matches!(
             clicked(&app, "Connect").as_slice(),
             [Message::Controller(Hand::Left, Want::Connect)]
@@ -1611,7 +1617,7 @@ mod tests {
 
     #[test]
     fn a_controller_that_is_not_paired_says_where_to_pair_it() {
-        let app = app_after(scan_of(left_controller_unpaired), [Message::Go(Page::Session)]);
+        let app = app_after(scan_of(left_controller_unpaired), [Message::Go(Page::Controllers)]);
         let mut ui = window(&app);
 
         assert!(ui.find("not paired with this PC").is_ok());
@@ -1622,10 +1628,10 @@ mod tests {
 
     #[test]
     fn without_bluetoothctl_the_card_says_why_it_cannot_see_the_controllers() {
-        let app = app_after(scan_of(fixture::hp_vr1000_ready), [Message::Go(Page::Session)]);
+        let app = app_after(scan_of(fixture::hp_vr1000_ready), [Message::Go(Page::Controllers)]);
         let mut ui = window(&app);
 
-        assert!(ui.find("Controllers").is_ok());
+        assert!(ui.find("Cannot see the controllers").is_ok());
         assert!(
             ui.find(
                 "bluetoothctl is not installed, so vinux cannot see the controllers (it comes with BlueZ)"
@@ -1635,10 +1641,50 @@ mod tests {
     }
 
     #[test]
-    fn without_a_headset_there_is_no_controllers_card() {
-        let app = app_after(scan_of(|_| {}), [Message::Go(Page::Session)]);
+    fn without_a_headset_the_page_says_to_plug_one_in() {
+        let app = app_after(scan_of(|_| {}), [Message::Go(Page::Controllers)]);
+        let mut ui = window(&app);
 
-        assert!(window(&app).find("Controllers").is_err());
+        assert!(ui.find("No headset plugged in").is_ok());
+        assert!(ui.find("Plug in a headset vinux knows to see its controllers.").is_ok());
+        assert!(ui.find("Left controller").is_err());
+    }
+
+    #[test]
+    fn a_headset_whose_recipe_lists_no_controllers_says_so() {
+        let without = |tree: &Tree| {
+            left_controller_off(tree);
+            let builtin = include_str!("../../../devices/hp-vr1000.toml");
+            let listed = "[[controller]]\nhand = \"left\"\nbluetooth_name = \"Motion controller - Left\"\n\n\
+                          [[controller]]\nhand = \"right\"\nbluetooth_name = \"Motion controller - Right\"\n";
+            assert!(builtin.contains(listed));
+            let trimmed = builtin.replace(listed, "");
+            tree.file("/home/vr/.config/vinux/devices/hp-vr1000.toml", &trimmed);
+        };
+        let app = app_after(scan_of(without), [Message::Go(Page::Controllers)]);
+        let mut ui = window(&app);
+
+        assert!(ui.find("No controllers to manage").is_ok());
+        assert!(
+            ui.find(
+                "The HP Windows Mixed Reality Headset (VR1000) has no controllers vinux knows how to manage."
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn the_controllers_page_can_check_again() {
+        let app = app_after(scan_of(left_controller_off), [Message::Go(Page::Controllers)]);
+
+        assert!(matches!(clicked(&app, "Check again").as_slice(), [Message::Rescan]));
+    }
+
+    #[test]
+    fn the_session_page_leaves_the_controllers_to_their_own_page() {
+        let app = app_after(scan_of(left_controller_off), [Message::Go(Page::Session)]);
+
+        assert!(window(&app).find("Left controller").is_err());
     }
 
     #[test]
@@ -1658,7 +1704,7 @@ mod tests {
         let links: Vec<Link> = app.scan.as_ref().unwrap().controllers.iter().map(|seen| seen.link).collect();
         assert_eq!(links, [Link::Connected, Link::Connected], "scanned again afterwards");
         assert_eq!(app.controller_busy, None);
-        let _ = app.update(Message::Go(Page::Session));
+        let _ = app.update(Message::Go(Page::Controllers));
         assert!(
             window(&app).find("Connected the left controller.").is_ok(),
             "said on the page it was asked on"
@@ -1692,7 +1738,7 @@ mod tests {
     #[test]
     fn while_a_controller_is_being_connected_its_button_waits_and_no_other_starts() {
         let (_dir, mut app) = app_on(left_controller_off);
-        let _ = app.update(Message::Go(Page::Session));
+        let _ = app.update(Message::Go(Page::Controllers));
 
         let started = app.update(Message::Controller(Hand::Left, Want::Connect));
 
@@ -1935,6 +1981,7 @@ mod tests {
 
         assert!(matches!(click(&app, "Home").as_slice(), [Message::Go(Page::Home)]));
         assert!(matches!(click(&app, "Session").as_slice(), [Message::Go(Page::Session)]));
+        assert!(matches!(click(&app, "Controllers").as_slice(), [Message::Go(Page::Controllers)]));
         assert!(matches!(click(&app, "Live").as_slice(), [Message::OpenLive]));
         assert!(click(&app, "Doctor").is_empty(), "the page shown is not a place to go");
 
@@ -2244,6 +2291,11 @@ mod tests {
                 let _ = app.update(wayvr(wayvr::Message::Line(Line::Text("anything".into()))));
                 app
             }),
+            ("controllers", app_after(scan_of(left_controller_off), [Message::Go(Page::Controllers)])),
+            (
+                "controllers-no-bluetoothctl",
+                app_after(scan_of(fixture::hp_vr1000_ready), [Message::Go(Page::Controllers)]),
+            ),
             ("doctor", app_after(scan_of(FIXABLE), [])),
             ("review", app_after(scan_of(FIXABLE), [Message::ReviewFix, Message::IncludeOptional(true)])),
         ];

@@ -1,5 +1,6 @@
 //! The window contents, drawn from the app's state.
 
+pub(crate) mod controllers;
 mod home;
 mod live;
 mod report;
@@ -32,14 +33,12 @@ pub fn view(app: &App) -> El<'_> {
         (Screen::Live, _) => live::view(&app.live),
         (_, None) => page(hero_card(style::TEXT_FAINT, "Checking this machine…", Vec::new(), Vec::new())),
         (Screen::Home, Some(scan)) => page(home::view(scan, &app.session, &status)),
-        (Screen::Session, Some(scan)) => page(session::view(
-            scan,
-            &app.session,
-            &status,
-            &app.wayvr_status(),
-            app.controller_busy,
-            app.notice.as_ref(),
-        )),
+        (Screen::Session, Some(scan)) => {
+            page(session::view(scan, &app.session, &status, &app.wayvr_status(), app.notice.as_ref()))
+        }
+        (Screen::Controllers, Some(scan)) => {
+            page(controllers::view(scan, app.controller_busy, app.notice.as_ref()))
+        }
         (Screen::Report, Some(scan)) => {
             page(column![report_tools(app, scan), report::view(scan, app.notice.as_ref())].spacing(12).into())
         }
@@ -65,11 +64,17 @@ enum Place {
     Doctor,
     Live,
     Session,
+    Controllers,
 }
 
 impl Place {
-    const ALL: [(Self, &'static str); 4] =
-        [(Self::Home, "Home"), (Self::Doctor, "Doctor"), (Self::Live, "Live"), (Self::Session, "Session")];
+    const ALL: [(Self, &'static str); 5] = [
+        (Self::Home, "Home"),
+        (Self::Doctor, "Doctor"),
+        (Self::Live, "Live"),
+        (Self::Session, "Session"),
+        (Self::Controllers, "Controllers"),
+    ];
 
     /// Where a screen belongs. Reviewing and applying fixes is the doctor's.
     const fn of(screen: &Screen) -> Self {
@@ -77,6 +82,7 @@ impl Place {
             Screen::Home => Self::Home,
             Screen::Live => Self::Live,
             Screen::Session => Self::Session,
+            Screen::Controllers => Self::Controllers,
             Screen::Report | Screen::ReviewFix { .. } | Screen::ReviewUndo { .. } | Screen::Working(_) => {
                 Self::Doctor
             }
@@ -89,6 +95,7 @@ impl Place {
             Self::Doctor => Message::Go(Page::Doctor),
             Self::Live => Message::OpenLive,
             Self::Session => Message::Go(Page::Session),
+            Self::Controllers => Message::Go(Page::Controllers),
         }
     }
 }

@@ -2,8 +2,7 @@
 
 use iced::widget::{button, column, container, row, scrollable, space, text};
 use iced::{Alignment, Color, Fill, Font};
-use vinux_core::controllers::{Link, Seen, Want};
-use vinux_core::recipe::{Hand, Mode};
+use vinux_core::recipe::Mode;
 use vinux_core::tools::Tool;
 
 use super::widgets::{BOLD, El, SEMIBOLD, action, card, dim, section_title};
@@ -174,68 +173,6 @@ fn tools_card(scan: &Scan) -> Option<El<'_>> {
     Some(card(column![section_title("Tools")].extend(tools).extend(skipped).spacing(14)))
 }
 
-/// What to do about a controller the PC does not know yet.
-pub(crate) const NOT_PAIRED_HINT: &str =
-    "Pair it once in your desktop's Bluetooth settings; vinux can connect it from then on.";
-
-/// The colour of each link, and the request it leads to, if any.
-const LINK_LOOKS: &[(Link, Color, Option<Want>)] = &[
-    (Link::NotPaired, style::WARN, None),
-    (Link::Paired, style::TEXT_FAINT, Some(Want::Connect)),
-    (Link::Connected, style::OK, Some(Want::Disconnect)),
-];
-
-/// The label of each request's button, at rest and while it is under way.
-const WANT_LABELS: &[(Want, &str, &str)] =
-    &[(Want::Connect, "Connect", "Connecting…"), (Want::Disconnect, "Disconnect", "Disconnecting…")];
-
-fn link_look(link: Link) -> (Color, Option<Want>) {
-    LINK_LOOKS
-        .iter()
-        .find(|(known, ..)| *known == link)
-        .map(|(_, tint, want)| (*tint, *want))
-        .expect("every link has a look")
-}
-
-fn want_label(want: Want, under_way: bool) -> &'static str {
-    let (_, rest, working) =
-        WANT_LABELS.iter().find(|(known, ..)| *known == want).expect("every request has a label");
-    if under_way { working } else { rest }
-}
-
-/// One controller: how it stands, and the button that changes it. While a
-/// request is under way no button can be pressed.
-fn controller_row<'a>(seen: &Seen, busy: Option<(Hand, Want)>) -> El<'a> {
-    let (tint, want) = link_look(seen.link);
-    let light = container(space().width(10).height(10)).style(style::swatch(tint));
-    let battery = seen.battery.map(|percent| format!(", battery {percent}%")).unwrap_or_default();
-    let hint = (seen.link == Link::NotPaired).then(|| dim(NOT_PAIRED_HINT));
-    let words = column![
-        text(format!("{} controller", seen.hand.name())).size(14).font(SEMIBOLD),
-        text(format!("{}{battery}", seen.link.describe())).size(13).color(style::TEXT_DIM)
-    ]
-    .push(hint)
-    .spacing(4);
-    let button = want.map(|want| {
-        let under_way = busy == Some((seen.hand, want));
-        let press = busy.is_none().then_some(Message::Controller(seen.hand, want));
-        action(want_label(want, under_way), style::tool, press)
-    });
-
-    row![light, words.width(Fill)].push(button).spacing(12).align_y(Alignment::Center).into()
-}
-
-/// The card for the headset's motion controllers. It is left out when the
-/// headset has none vinux knows of.
-fn controllers_card(scan: &Scan, busy: Option<(Hand, Want)>) -> Option<El<'_>> {
-    if scan.controllers.is_empty() && scan.controllers_error.is_none() {
-        return None;
-    }
-    let rows = scan.controllers.iter().map(|seen| controller_row(seen, busy));
-    let error = scan.controllers_error.clone().map(warning);
-    Some(card(column![section_title("Controllers")].extend(rows).push(error).spacing(14)))
-}
-
 /// A line about something that went wrong, in the warning colour.
 fn warning<'a>(body: String) -> El<'a> {
     text(body).size(13).color(style::WARN).into()
@@ -246,13 +183,11 @@ pub fn view<'a>(
     session: &'a Session,
     status: &Status<'_>,
     wayvr: &WayvrStatus<'_>,
-    controller_busy: Option<(Hand, Want)>,
     notice: Option<&'a Notice>,
 ) -> El<'a> {
     column![status_card(status, session, None, scan.stray.as_deref())]
         .push(notice.map(super::report::notice_card))
         .push(windows_card(wayvr))
-        .extend(controllers_card(scan, controller_busy))
         .extend(tools_card(scan))
         .push(modes(scan, session))
         .push(output(session))

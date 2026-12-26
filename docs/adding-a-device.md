@@ -106,7 +106,7 @@ starts the runtime as it comes.
 ### `[[controller]]`: motion controllers that pair over Bluetooth
 
 Optional. List the controllers that pair with the PC's own Bluetooth (not through the headset), one per
-hand, by the name they announce. The session page and `vinux controllers` use them to show whether each one
+hand, by the name they announce. The app's Controllers page and `vinux controllers` use them to show whether each one
 is paired and connected, and to connect or disconnect it.
 
 ```toml

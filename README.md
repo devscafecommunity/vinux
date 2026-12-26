@@ -118,10 +118,10 @@ out, lock the layout, and close it; from then on `vinux wayvr` carries that layo
 
 ### Controllers
 
-`vinux controllers`, or the **Controllers** card on the session page, shows the headset's motion
+`vinux controllers`, or the app's **Controllers** page, shows the headset's motion
 controllers (the ones its recipe lists) and whether each is paired with this PC, connected, and how much
 charge it has left when it says. `vinux controllers connect left` and `vinux controllers disconnect right`,
-or the card's buttons, connect or disconnect one through the PC's Bluetooth, the same way the desktop's
+or the page's buttons, connect or disconnect one through the PC's Bluetooth, the same way the desktop's
 Bluetooth settings do. Pair a controller there once; from then on vinux can connect it.
 
 ### Recentring
