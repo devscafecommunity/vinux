@@ -8,6 +8,7 @@ pub mod caps;
 pub mod check;
 pub mod controllers;
 pub mod doctor;
+pub mod elf;
 pub mod fix;
 #[cfg(any(test, feature = "fixture"))]
 pub mod fixture;
