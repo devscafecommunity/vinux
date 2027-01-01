@@ -124,6 +124,17 @@ pub fn swatch(tint: Color) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
+/// The mark of one choice among several: filled when it is the one taken,
+/// a ring that can be filled when it is not.
+pub fn radio(taken: bool) -> impl Fn(&Theme) -> container::Style {
+    let (fill, ring) = if taken { (ACCENT, ACCENT) } else { (Color::TRANSPARENT, TEXT_FAINT) };
+    move |_| container::Style {
+        background: Some(fill.into()),
+        border: Border { color: ring, width: 1.5, radius: 999.0.into() },
+        ..Default::default()
+    }
+}
+
 pub fn divider(_: &Theme) -> container::Style {
     container::Style { background: Some(BORDER.into()), ..Default::default() }
 }
@@ -170,7 +181,7 @@ pub fn place_here(_: &Theme, _: button::Status) -> button::Style {
 pub fn choice(_: &Theme, status: button::Status) -> button::Style {
     match status {
         button::Status::Hovered | button::Status::Pressed => row_button(BG3, TEXT, with_alpha(ACCENT, 0.5)),
-        button::Status::Active | button::Status::Disabled => row_button(BG2, TEXT, Color::TRANSPARENT),
+        button::Status::Active | button::Status::Disabled => row_button(BG2, TEXT, BORDER),
     }
 }
 
