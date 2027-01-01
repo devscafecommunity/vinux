@@ -2,7 +2,7 @@
 
 use std::process::{Command, Output};
 
-use vinux_core::fixture::{self, ENV, Tree};
+use vinux_core::fixture::{self, ENV, SharedLibrary, Tree, shared_library};
 
 /// Runs `vinux doctor` on a fixture machine built by `setup`.
 fn doctor(setup: fn(&Tree), args: &[&str]) -> Output {
@@ -41,6 +41,31 @@ fn a_fresh_install_exits_1_and_says_how_to_fix_it() {
     assert!(text.contains("  FAIL  Monado is installed: `monado-service` is not on PATH"), "{text}");
     assert!(text.contains("        fix: Install Monado from your distro"), "{text}");
     assert!(text.ends_with("Not ready: 2 failed, 5 warnings, 3 passed\n"), "{text}");
+}
+
+#[test]
+fn a_tracker_a_system_update_left_unable_to_load_is_a_warning_that_says_what_it_needs() {
+    let output = doctor(
+        |tree| {
+            fixture::hp_vr1000_ready(tree);
+            let basalt = SharedLibrary { needs: &["libopencv_core.so.500"], ..SharedLibrary::default() };
+            tree.bytes("/usr/lib/libbasalt.so.2", &shared_library(&basalt))
+                .file("/usr/lib/libopencv_core.so.501", "");
+        },
+        &[],
+    );
+
+    assert_eq!(output.status.code(), Some(0));
+    let text = stdout(&output);
+    assert!(
+        text.contains(
+            "  WARN  Basalt is installed for positional tracking: /usr/lib/libbasalt.so.2 cannot be loaded: it \
+             needs libopencv_core.so.500, which is not installed\n"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("build Basalt again"), "{text}");
+    assert!(text.ends_with("Works with warnings: 0 failed, 1 warnings, 8 passed\n"), "{text}");
 }
 
 #[test]

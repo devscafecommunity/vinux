@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::elf;
+
 /// Environment variable that points the live host at a captured tree.
 pub const SYSROOT_ENV: &str = "VINUX_SYSROOT";
 
@@ -21,6 +23,14 @@ pub struct Host {
 /// Library directories searched on every distro, before the per-arch and
 /// Envision ones.
 const LIB_DIRS: &[&str] = &["/usr/lib", "/usr/lib64", "/usr/local/lib", "/usr/local/lib64", "/lib", "/lib64"];
+
+/// The dynamic linker's configuration: the directories it searches besides
+/// its defaults, one a line, and `include` lines naming more such files.
+const LINKER_CONFIG: &str = "/etc/ld.so.conf";
+
+/// How many files deep `include` lines are followed: the usual layout is
+/// one, and a file that includes itself has to end somewhere.
+const LINKER_INCLUDES: u8 = 3;
 
 /// Where Envision installs the runtimes it builds, relative to the XDG data dir.
 const ENVISION_PREFIXES: &str = "envision/prefixes";
@@ -144,13 +154,74 @@ impl Host {
     /// `libfoo.so.2`) in the system and Envision library directories.
     pub fn find_library(&self, soname: &str) -> Option<PathBuf> {
         let versioned = format!("{soname}.");
-        let multiarch = format!("/usr/lib/{}-linux-gnu", std::env::consts::ARCH);
-        let system_dirs = LIB_DIRS.iter().map(PathBuf::from).chain([PathBuf::from(multiarch)]);
-        let prefix_dirs = self.envision_prefixes().into_iter().flat_map(|p| [p.join("lib"), p.join("lib64")]);
-        system_dirs.chain(prefix_dirs).find_map(|dir| {
+        self.library_dirs().into_iter().find_map(|dir| {
             let name = self.list(&dir).into_iter().find(|n| n == soname || n.starts_with(&versioned))?;
             Some(dir.join(name))
         })
+    }
+
+    /// Where libraries are installed: the system's directories, then Envision's.
+    fn library_dirs(&self) -> Vec<PathBuf> {
+        let multiarch = format!("/usr/lib/{}-linux-gnu", std::env::consts::ARCH);
+        let system_dirs = LIB_DIRS.iter().map(PathBuf::from).chain([PathBuf::from(multiarch)]);
+        let prefix_dirs = self.envision_prefixes().into_iter().flat_map(|p| [p.join("lib"), p.join("lib64")]);
+        system_dirs.chain(prefix_dirs).collect()
+    }
+
+    /// The directories the dynamic linker searches besides its own defaults:
+    /// those `LD_LIBRARY_PATH` names, then those its configuration adds.
+    pub fn linker_dirs(&self) -> Vec<PathBuf> {
+        let asked = self.env("LD_LIBRARY_PATH").into_iter().flat_map(|dirs| dirs.split(':'));
+        let asked = asked.filter(|dir| !dir.is_empty()).map(PathBuf::from);
+        asked.chain(self.linker_config(Path::new(LINKER_CONFIG), LINKER_INCLUDES)).collect()
+    }
+
+    /// The directories one linker configuration file adds, in its own order.
+    /// `includes` is how many more files deep its `include` lines are followed.
+    fn linker_config(&self, file: &Path, includes: u8) -> Vec<PathBuf> {
+        let text = self.read(file).unwrap_or_default();
+        let here = file.parent().unwrap_or(Path::new("/"));
+        let lines = text.lines().map(|line| line.split('#').next().unwrap_or_default().trim());
+        lines
+            .filter(|line| !line.is_empty())
+            .flat_map(|line| match (line.strip_prefix("include "), includes.checked_sub(1)) {
+                (None, _) => vec![PathBuf::from(line)],
+                (Some(_), None) => Vec::new(),
+                (Some(pattern), Some(left)) => {
+                    let files = self.files_matching(&here.join(pattern.trim()));
+                    files.iter().flat_map(|file| self.linker_config(file, left)).collect()
+                }
+            })
+            .collect()
+    }
+
+    /// The files a pattern names, sorted. A `*` in the file name stands for
+    /// any part of it, which is all the linker's configuration ever uses.
+    fn files_matching(&self, pattern: &Path) -> Vec<PathBuf> {
+        let name = pattern.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+        let (Some(dir), Some((start, end))) = (pattern.parent(), name.split_once('*')) else {
+            return vec![pattern.to_owned()];
+        };
+        let fits = |name: &String| name.strip_prefix(start).is_some_and(|rest| rest.ends_with(end));
+        self.list(dir).iter().filter(|name| fits(name)).map(|name| dir.join(name)).collect()
+    }
+
+    /// The libraries `library` needs in order to load that the dynamic linker
+    /// would not find, by soname. Empty when it has all it needs, and when it
+    /// is not something [`elf::needs`] can read: that is not judged.
+    pub fn missing_needs(&self, library: &Path) -> Vec<String> {
+        let opened = std::fs::File::open(self.resolve(library)).ok();
+        let Some(needs) = opened.and_then(|mut file| elf::needs(&mut file)) else { return Vec::new() };
+
+        // `$ORIGIN` is the directory the library itself is in.
+        let origin = library.parent().unwrap_or(Path::new("/")).to_string_lossy();
+        let its_own =
+            needs.search.iter().map(|dir| dir.replace("${ORIGIN}", &origin).replace("$ORIGIN", &origin));
+        let dirs: Vec<PathBuf> =
+            its_own.map(PathBuf::from).chain(self.linker_dirs()).chain(self.library_dirs()).collect();
+
+        let found = |soname: &String| dirs.iter().any(|dir| self.is_file(dir.join(soname)));
+        needs.libraries.into_iter().filter(|soname| !found(soname)).collect()
     }
 
     /// Whether the current user may open the path for reading and writing.
@@ -326,6 +397,7 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixture::{SharedLibrary, Tree, shared_library};
     use std::fs;
 
     fn host(root: &Path, env: &[(&str, &str)]) -> Host {
@@ -423,6 +495,139 @@ mod tests {
             Some(PathBuf::from("/home/u/.local/share/envision/prefixes/wmr_default/bin/monado-service"))
         );
         assert_eq!(host.which("wivrn-server"), None);
+    }
+
+    /// A library in a tree, with the other files the test needs around it.
+    fn library_in(tree: &Tree, path: &str, library: &SharedLibrary<'_>) {
+        tree.bytes(path, &shared_library(library));
+    }
+
+    #[test]
+    fn the_linker_also_searches_what_the_environment_and_its_configuration_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = Tree::new(dir.path());
+        tree.file(
+            "/etc/ld.so.conf",
+            "# Dynamic linker/loader configuration.\n\ninclude /etc/ld.so.conf.d/*.conf\n  /opt/plain/lib  # said why\ninclude local.conf\ninclude /etc/nothing/*.conf\ninclude more/lib*.conf\n",
+        )
+        .file("/etc/more/lib32.conf", "/opt/lib32\n")
+        .file("/etc/more/other.conf", "/opt/not/asked/for\n")
+        .file("/etc/more/lib", "/opt/not/a/conf/at/all\n")
+        .file("/etc/ld.so.conf.d/rocm.conf", "/opt/rocm/lib\n/opt/rocm/lib64\n")
+        .file("/etc/ld.so.conf.d/intel.conf", "/opt/intel/lib\n")
+        .file("/etc/ld.so.conf.d/notes.txt", "/opt/not/a/conf\n")
+        .file("/etc/ld.so.conf.d/old.conf.bak", "/opt/not/a/conf/either\n")
+        .file("/etc/local.conf", "/opt/local/lib\n");
+
+        let asked = tree.host(&[("LD_LIBRARY_PATH", "/home/vr/lib::/srv/lib")]);
+        let configured: Vec<PathBuf> = [
+            "/opt/intel/lib",
+            "/opt/rocm/lib",
+            "/opt/rocm/lib64",
+            "/opt/plain/lib",
+            "/opt/local/lib",
+            "/opt/lib32",
+        ]
+        .map(PathBuf::from)
+        .into();
+
+        assert_eq!(tree.host(&[]).linker_dirs(), configured);
+        assert_eq!(
+            asked.linker_dirs(),
+            [vec!["/home/vr/lib".into(), "/srv/lib".into()], configured].concat()
+        );
+    }
+
+    #[test]
+    fn a_machine_without_linker_configuration_adds_no_directories() {
+        let dir = tempfile::tempdir().unwrap();
+
+        assert_eq!(host(dir.path(), &[]).linker_dirs(), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn linker_configuration_that_includes_itself_is_read_to_an_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = Tree::new(dir.path());
+        tree.file("/etc/ld.so.conf", "/opt/once/lib\ninclude /etc/ld.so.conf\n");
+
+        let dirs = tree.host(&[]).linker_dirs();
+
+        assert!(dirs.contains(&PathBuf::from("/opt/once/lib")));
+        assert!(dirs.len() <= 8, "{dirs:?}");
+    }
+
+    #[test]
+    fn a_library_is_missing_what_the_linker_would_not_find() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = Tree::new(dir.path());
+        let needs = [
+            "libdefault.so.1",
+            "libgone.so.500",
+            "libconfigured.so.2",
+            "libasked.so.3",
+            "libprivate.so.4",
+            "libbraced.so.5",
+            "libold.so.6",
+            "libenvision.so.7",
+            "libalso_gone.so.1",
+        ];
+        let library = SharedLibrary {
+            needs: &needs,
+            runpath: Some("$ORIGIN/../private:${ORIGIN}/braced"),
+            rpath: Some("/opt/old/lib"),
+        };
+        library_in(&tree, "/usr/lib/vr/libthing.so.2", &library);
+        tree.file("/usr/lib/libdefault.so.1", "")
+            .file("/etc/ld.so.conf", "/opt/rocm/lib\n")
+            .file("/opt/rocm/lib/libconfigured.so.2", "")
+            .file("/srv/lib/libasked.so.3", "")
+            .file("/usr/lib/private/libprivate.so.4", "")
+            .file("/usr/lib/vr/braced/libbraced.so.5", "")
+            .file("/opt/old/lib/libold.so.6", "")
+            .file("/home/vr/.local/share/envision/prefixes/wmr/lib/libenvision.so.7", "")
+            // Neither another version nor a directory of that name is the library.
+            .file("/usr/lib/libgone.so.501", "")
+            .file("/usr/lib/libalso_gone.so.1/README", "")
+            // Nor is one in a directory nothing said to search.
+            .file("/opt/elsewhere/lib/libgone.so.500", "");
+        let host = tree.host(&[("HOME", "/home/vr"), ("LD_LIBRARY_PATH", "/srv/lib")]);
+
+        let missing = host.missing_needs(Path::new("/usr/lib/vr/libthing.so.2"));
+
+        assert_eq!(missing, ["libgone.so.500", "libalso_gone.so.1"]);
+    }
+
+    #[test]
+    fn a_library_that_has_all_it_needs_is_missing_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = Tree::new(dir.path());
+        library_in(
+            &tree,
+            "/usr/lib/libthing.so",
+            &SharedLibrary { needs: &["libc.so.6"], ..Default::default() },
+        );
+        library_in(&tree, "/usr/lib/libalone.so", &SharedLibrary::default());
+        // A link to the library is the library.
+        tree.file("/usr/lib/libc-2.44.so", "").symlink("/usr/lib/libc.so.6", "libc-2.44.so");
+        let host = tree.host(&[]);
+
+        assert_eq!(host.missing_needs(Path::new("/usr/lib/libthing.so")), Vec::<String>::new());
+        assert_eq!(host.missing_needs(Path::new("/usr/lib/libalone.so")), Vec::<String>::new());
+    }
+
+    #[test]
+    fn what_cannot_be_read_as_a_library_is_not_judged() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = Tree::new(dir.path());
+        tree.file("/usr/lib/libempty.so", "").file("/usr/lib/libscript.so", "INPUT(-lthing)\n");
+        let host = tree.host(&[]);
+
+        for library in
+            ["/usr/lib/libempty.so", "/usr/lib/libscript.so", "/usr/lib/libnot_there.so", "/usr/lib"]
+        {
+            assert_eq!(host.missing_needs(Path::new(library)), Vec::<String>::new(), "{library}");
+        }
     }
 
     #[test]

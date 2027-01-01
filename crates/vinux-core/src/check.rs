@@ -195,18 +195,29 @@ fn file_capability(host: &Host, command: &str, capability: &str) -> Result<Strin
 }
 
 fn library(host: &Host, soname: &str) -> Observation {
-    match host.find_library(soname) {
-        Some(path) => Observation::met(format!("found {}", path.display())),
-        None => {
-            Observation::unmet(format!("`{soname}` is not in the system or Envision library directories"))
-        }
+    let Some(path) = host.find_library(soname) else {
+        return Observation::unmet(format!(
+            "`{soname}` is not in the system or Envision library directories"
+        ));
+    };
+    let path_shown = path.display();
+    // Being there is not enough: it also has to find what it was built against.
+    match host.missing_needs(&path).as_slice() {
+        [] => Observation::met(format!("found {path_shown}")),
+        [one] => Observation::unmet(format!(
+            "{path_shown} cannot be loaded: it needs {one}, which is not installed"
+        )),
+        [most @ .., last] => Observation::unmet(format!(
+            "{path_shown} cannot be loaded: it needs {} and {last}, which are not installed",
+            most.join(", ")
+        )),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::{Tree, UsbFixture};
+    use crate::fixture::{SharedLibrary, Tree, UsbFixture, shared_library};
     use crate::recipe::UsbRole;
     use crate::usb;
 
@@ -373,6 +384,53 @@ mod tests {
             observe(&Probe::Library { soname: "libsurvive.so".into() }, &tree, &[]),
             Observation::unmet("`libsurvive.so` is not in the system or Envision library directories")
         );
+    }
+
+    #[test]
+    fn a_library_that_is_there_but_cannot_load_says_what_it_is_missing() {
+        let (_dir, tree) = tree();
+        let basalt = Probe::Library { soname: "libbasalt.so".into() };
+        let needs = ["libc.so.6", "libopencv_features.so.500", "libopencv_core.so.500", "libfmt.so.11"];
+        tree.bytes(
+            "/usr/lib/libbasalt.so.2",
+            &shared_library(&SharedLibrary { needs: &needs, ..Default::default() }),
+        )
+        .file("/usr/lib/libc.so.6", "")
+        .file("/usr/lib/libopencv_core.so.501", "");
+
+        assert_eq!(
+            observe(&basalt, &tree, &[]),
+            Observation::unmet(
+                "/usr/lib/libbasalt.so.2 cannot be loaded: it needs libopencv_features.so.500, \
+                 libopencv_core.so.500 and libfmt.so.11, which are not installed"
+            )
+        );
+
+        tree.file("/usr/lib/libopencv_features.so.500", "").file("/usr/lib/libfmt.so.11", "");
+        assert_eq!(
+            observe(&basalt, &tree, &[]),
+            Observation::unmet(
+                "/usr/lib/libbasalt.so.2 cannot be loaded: it needs libopencv_core.so.500, which is not installed"
+            )
+        );
+
+        tree.file("/usr/lib/libopencv_core.so.500", "");
+        assert_eq!(observe(&basalt, &tree, &[]), Observation::met("found /usr/lib/libbasalt.so.2"));
+    }
+
+    #[test]
+    fn a_library_the_linker_finds_elsewhere_loads() {
+        let (_dir, tree) = tree();
+        let needs = ["libtbb.so.12"];
+        tree.bytes(
+            "/usr/lib/libbasalt.so.2",
+            &shared_library(&SharedLibrary { needs: &needs, ..Default::default() }),
+        )
+        .file("/opt/intel/lib/libtbb.so.12", "");
+        let basalt = Probe::Library { soname: "libbasalt.so".into() };
+
+        assert!(!observe(&basalt, &tree, &[]).met);
+        assert!(observe(&basalt, &tree, &[("LD_LIBRARY_PATH", "/opt/intel/lib")]).met);
     }
 
     fn requirement(severity: Severity, probe: Probe) -> Requirement {
