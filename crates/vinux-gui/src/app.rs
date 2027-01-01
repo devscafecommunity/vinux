@@ -1474,6 +1474,25 @@ mod tests {
     }
 
     #[test]
+    fn a_session_of_this_window_is_restarted_when_its_command_has_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::on(runnable(&Tree::new(dir.path())));
+        let running = [Message::Rescan, vr(session::Message::Start), said(&Event::Ready { seconds: 0.9 })];
+        running.into_iter().chain([pick("room-scale")]).for_each(|message| drive(&mut app, message));
+
+        drive(&mut app, vr(session::Message::Restart));
+        // Looking at the machine meanwhile starts nothing: the command is still going.
+        assert_eq!((app.session.phase, app.session.restart, app.session.attempt), (Phase::Stopping, true, 1));
+
+        drive(&mut app, ENDED);
+        assert_eq!(
+            (app.session.phase, app.session.restart, app.session.attempt),
+            (Phase::Starting, false, 2)
+        );
+        assert_eq!(app.session.arguments(), ["run", "--json", "--mode", "room-scale"]);
+    }
+
+    #[test]
     fn a_restart_is_refused_while_there_is_no_session_to_stop() {
         let mut app = home_after([pick("room-scale")]);
 
