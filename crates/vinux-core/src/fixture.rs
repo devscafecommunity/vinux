@@ -49,6 +49,14 @@ impl Tree {
         self
     }
 
+    /// A file that is not text, such as a [`shared_library`].
+    pub fn bytes(&self, logical: &str, contents: &[u8]) -> &Self {
+        let path = self.at(logical);
+        fs::create_dir_all(path.parent().expect("file has a parent")).expect("create parent");
+        fs::write(path, contents).expect("write fixture file");
+        self
+    }
+
     /// A program: a file that may be run.
     pub fn executable(&self, logical: &str, contents: &str) -> &Self {
         self.file(logical, contents);
@@ -146,6 +154,87 @@ fn base_system(tree: &Tree) {
         .file("/sys/class/drm/card1-HDMI-A-1/status", "connected")
         .file("/sys/module/nvidia/version", "620.85.02")
         .file("/sys/module/usbcore/parameters/autosuspend", "2");
+}
+
+/// A shared library as the dynamic linker sees it: what it needs in order to
+/// load, and where it asks for that to be looked for.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SharedLibrary<'a> {
+    /// Sonames, as `DT_NEEDED` entries.
+    pub needs: &'a [&'a str],
+    /// A `DT_RUNPATH` entry: directories separated by colons.
+    pub runpath: Option<&'a str>,
+    /// The older `DT_RPATH` entry.
+    pub rpath: Option<&'a str>,
+}
+
+impl SharedLibrary<'_> {
+    /// Where in the file [`shared_library`] puts the first dynamic entry:
+    /// after the header and the two segment headers.
+    pub const FIRST_ENTRY: usize = 64 + 2 * 56;
+    /// The address the first byte of the file is mapped at.
+    pub const MAPPED_AT: u64 = 0x40_0000;
+}
+
+/// The bytes of a small 64-bit little-endian ELF shared object with nothing
+/// in it but what the dynamic linker reads first: one loaded segment, and a
+/// dynamic section whose names sit at the end of the file.
+pub fn shared_library(library: &SharedLibrary<'_>) -> Vec<u8> {
+    const NEEDED: u64 = 1;
+    const STRTAB: u64 = 5;
+    const STRSZ: u64 = 10;
+    const RPATH: u64 = 15;
+    const RUNPATH: u64 = 29;
+
+    let mut names = vec![0u8];
+    let mut named = |tag: u64, text: &str| {
+        let at = names.len() as u64;
+        names.extend(text.bytes());
+        names.push(0);
+        (tag, at)
+    };
+    let needs: Vec<(u64, u64)> = library.needs.iter().map(|soname| named(NEEDED, soname)).collect();
+    let paths: Vec<(u64, u64)> = [(RUNPATH, library.runpath), (RPATH, library.rpath)]
+        .into_iter()
+        .filter_map(|(tag, path)| Some(named(tag, path?)))
+        .collect();
+
+    let dynamic_at = SharedLibrary::FIRST_ENTRY as u64;
+    let dynamic_size = (needs.len() + paths.len() + 3) as u64 * 16;
+    let names_at = dynamic_at + dynamic_size;
+    let size = names_at + names.len() as u64;
+    let table = [(STRTAB, SharedLibrary::MAPPED_AT + names_at), (STRSZ, names.len() as u64)];
+    let entries = needs.into_iter().chain(table).chain(paths).chain([(0, 0)]);
+
+    let mut file = Vec::new();
+    // The header: magic, 64-bit, little-endian, version 1, then padding.
+    file.extend(b"\x7fELF\x02\x01\x01");
+    file.extend([0u8; 9]);
+    // A shared object for x86-64, version 1, no entry point.
+    file.extend(3u16.to_le_bytes());
+    file.extend(62u16.to_le_bytes());
+    file.extend(1u32.to_le_bytes());
+    file.extend(0u64.to_le_bytes());
+    // Segment headers follow the header; there are no section headers.
+    file.extend(64u64.to_le_bytes());
+    file.extend(0u64.to_le_bytes());
+    file.extend(0u32.to_le_bytes());
+    // Sizes: this header, one segment header, how many; one section header, none.
+    file.extend([64u16, 56, 2, 64, 0, 0].into_iter().flat_map(u16::to_le_bytes));
+
+    let mut segment = |kind: u32, flags: u32, offset: u64, size: u64, align: u64| {
+        file.extend(kind.to_le_bytes());
+        file.extend(flags.to_le_bytes());
+        let address = SharedLibrary::MAPPED_AT + offset;
+        file.extend([offset, address, address, size, size, align].into_iter().flat_map(u64::to_le_bytes));
+    };
+    // The whole file is loaded, read-only; the dynamic section is inside it.
+    segment(1, 4, 0, size, 0x1000);
+    segment(2, 6, dynamic_at, dynamic_size, 8);
+
+    file.extend(entries.flat_map(|(tag, value)| [tag, value]).flat_map(u64::to_le_bytes));
+    file.extend(names);
+    file
 }
 
 /// A plugged-in HP VR1000 on a machine set up the way its recipe asks.

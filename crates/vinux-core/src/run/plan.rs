@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use crate::check::{Finding, Status};
 use crate::doctor::{self, HeadsetReport, Report, Verdict};
 use crate::recipe::Mode;
 use crate::{Catalog, Host};
@@ -55,6 +56,10 @@ pub enum Blocked {
     NoManifest { program: String, manifest: PathBuf },
     #[error("{0} to fix first. `vinux doctor` lists them, and `vinux fix` can make some of them go away.")]
     NotReady(String),
+    #[error(
+        "The {mode} mode cannot work on this machine yet. {title}: {detail}. `vinux doctor` says what to do about it."
+    )]
+    ModeNeeds { mode: String, title: String, detail: String },
     #[error("A VR runtime is already running outside vinux ({program}, process {pid}).")]
     RuntimeRunning { program: String, pid: u32 },
     #[error("XDG_RUNTIME_DIR is not set, so there is nowhere for the runtime's socket.")]
@@ -69,6 +74,7 @@ pub fn modes(modes: &[Mode]) -> Vec<Mode> {
         name: "Default".to_owned(),
         description: "The runtime as it comes.".to_owned(),
         env: Default::default(),
+        needs: Vec::new(),
     };
     if modes.is_empty() { vec![plain] } else { modes.to_vec() }
 }
@@ -137,10 +143,20 @@ const GATES: &[Gate] = &[
         })
     },
     |_, report, _, _, _| {
-        let failed = report.count(crate::check::Status::Fail);
+        let failed = report.count(Status::Fail);
         let problems =
             if failed == 1 { "1 problem has".to_owned() } else { format!("{failed} problems have") };
         (report.verdict() == Verdict::NotReady).then_some(Blocked::NotReady(problems))
+    },
+    |_, _, headset, _, plan| {
+        let unmet =
+            |finding: &&Finding| finding.status != Status::Pass && plan.mode.needs.contains(&finding.id);
+        let finding = headset.findings.iter().find(unmet)?;
+        Some(Blocked::ModeNeeds {
+            mode: plan.mode.name.clone(),
+            title: finding.title.clone(),
+            detail: finding.detail.clone(),
+        })
     },
     |host, _, _, runtime, _| {
         let pid = host.processes_named(runtime.program).into_iter().next()?;
@@ -151,7 +167,7 @@ const GATES: &[Gate] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::{self, ENV, Tree};
+    use crate::fixture::{self, ENV, SharedLibrary, Tree, shared_library};
 
     const RUNTIME_DIR: (&str, &str) = ("XDG_RUNTIME_DIR", "/run/user/1000");
 
@@ -186,7 +202,54 @@ mod tests {
         let plan = plan(&host, Some("room-scale")).unwrap();
 
         assert_eq!(plan.mode.name, "Room scale");
-        assert!(plan.mode.env.is_empty());
+        // Said outright: a runtime built with positional tracking off by
+        // default would otherwise start this mode rotation-only.
+        assert_eq!(plan.mode.env.get("WMR_SLAM").map(String::as_str), Some("1"));
+    }
+
+    /// A ready machine whose Basalt was built against a library that a system
+    /// update has since replaced.
+    fn basalt_cannot_load(tree: &Tree) {
+        fixture::hp_vr1000_ready(tree);
+        let basalt = SharedLibrary { needs: &["libopencv_core.so.500"], ..SharedLibrary::default() };
+        tree.bytes("/usr/lib/libbasalt.so.2", &shared_library(&basalt))
+            .file("/usr/lib/libopencv_core.so.501", "");
+    }
+
+    #[test]
+    fn a_mode_is_refused_while_what_it_needs_is_not_there_with_what_the_doctor_saw() {
+        let (_dir, tree, host) = machine(basalt_cannot_load);
+
+        let blocked = plan(&host, Some("room-scale")).unwrap_err();
+
+        assert_eq!(
+            blocked.to_string(),
+            "The Room scale mode cannot work on this machine yet. Basalt is installed for positional tracking: \
+             /usr/lib/libbasalt.so.2 cannot be loaded: it needs libopencv_core.so.500, which is not installed. \
+             `vinux doctor` says what to do about it."
+        );
+        // The headset itself is fine, and so are the modes that do not need it.
+        assert_eq!(plan(&host, None).unwrap().mode.id, "rotation-only");
+
+        // Once it is there, so is the mode.
+        tree.file("/usr/lib/libopencv_core.so.500", "");
+        assert_eq!(plan(&host, Some("room-scale")).unwrap().mode.id, "room-scale");
+    }
+
+    #[test]
+    fn what_a_mode_needs_comes_after_what_the_headset_needs_and_before_a_stray_runtime() {
+        let (_dir, _tree, unconfigured) = machine(|tree| {
+            fixture::hp_vr1000_unconfigured(tree);
+            tree.file("/usr/share/openxr/1/openxr_monado.json", "{}");
+        });
+        let (_dir, _tree, busy) = machine(|tree| {
+            basalt_cannot_load(tree);
+            tree.file("/proc/4242/comm", "monado-service\n");
+        });
+
+        assert!(matches!(plan(&unconfigured, Some("room-scale")), Err(Blocked::NotReady(_))));
+        assert!(matches!(plan(&busy, Some("room-scale")), Err(Blocked::ModeNeeds { .. })));
+        assert!(matches!(plan(&busy, None), Err(Blocked::RuntimeRunning { pid: 4242, .. })));
     }
 
     #[test]

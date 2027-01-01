@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use vinux_core::fixture::{self, ENV, FakeRuntime, RUNTIME_DIR, Tree};
+use vinux_core::fixture::{self, ENV, FakeRuntime, RUNTIME_DIR, SharedLibrary, Tree, shared_library};
 use vinux_core::run::{Event, decode};
 
 const SELECTION: &str = "home/vr/.config/openxr/1/active_runtime.json";
@@ -140,7 +140,7 @@ fn another_mode_changes_what_the_runtime_is_started_with() {
     let events = session.until_ready();
 
     assert!(matches!(&events[0], Event::Starting { mode, .. } if mode == "Room scale"));
-    assert_eq!(logs(&events), ["fake runtime: WMR_SLAM=unset"]);
+    assert_eq!(logs(&events), ["fake runtime: WMR_SLAM=1"]);
     vinux(machine.path(), &["stop"]).output().unwrap();
     assert_eq!(session.rest().1, Some(0));
 }
@@ -189,6 +189,25 @@ fn what_blocks_a_session_is_said_and_nothing_is_touched() {
     assert_eq!(stdout(&bad_mode), "This headset has no mode `seated`. It has: rotation-only, room-scale.\n");
     assert_eq!(bad_mode.status.code(), Some(1));
     assert!(!ready.path().join(RECORD).exists());
+}
+
+#[test]
+fn a_mode_that_needs_what_cannot_load_is_refused_before_anything_starts() {
+    let machine = machine(FakeRuntime::Works);
+    let basalt = SharedLibrary { needs: &["libopencv_core.so.500"], ..SharedLibrary::default() };
+    Tree::new(machine.path()).bytes("/usr/lib/libbasalt.so.2", &shared_library(&basalt));
+
+    let refused = vinux(machine.path(), &["run", "--mode", "room-scale"]).output().unwrap();
+
+    assert_eq!(
+        stdout(&refused),
+        "The Room scale mode cannot work on this machine yet. Basalt is installed for positional tracking: \
+         /usr/lib/libbasalt.so.2 cannot be loaded: it needs libopencv_core.so.500, which is not installed. `vinux \
+         doctor` says what to do about it.\n"
+    );
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(!machine.path().join(RECORD).exists());
+    assert!(!machine.path().join(SOCKET).exists());
 }
 
 #[test]
