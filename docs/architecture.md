@@ -41,11 +41,19 @@ A `[[require]]` entry says what must be true and how bad it is when it is not. I
 | `kernel-param` | `/sys/module/<module>/parameters/<param>` holds a value. | `module`, `param`, `expect` | yes, when the parameter is writable and systemd is there |
 | `command` | A command is installed (on `PATH` or in an Envision prefix). | `name` | no |
 | `file-capability` | An installed command carries a file capability. | `command`, `capability` | yes, for `cap_sys_nice` |
-| `library` | A shared library is installed. | `soname` | no |
+| `library` | A shared library is installed and the libraries it names as needed are there too. | `soname` | no |
 
 `Probe` in `recipe.rs` is the enum behind `kind`, and `Probe::observe` in `check.rs` dispatches each variant
 to one function that returns an `Observation`: whether the requirement holds, and the evidence. The
 requirement's `severity` decides the status when it does not hold.
+
+A library on disk is not always one that loads. A system update that replaces a library it was built against
+(`libopencv_core.so.500` becoming `.501`) leaves it in place and useless, and a runtime that cannot load its
+tracker quietly does without. So `library` also reads what the file names as needed (`elf.rs`: the
+`DT_NEEDED` entries of its dynamic section, a few small reads whatever the file's size) and looks for each
+where the dynamic linker would: the directories the library asks for itself (`DT_RUNPATH`, with `$ORIGIN`),
+`LD_LIBRARY_PATH`, `/etc/ld.so.conf` and what it includes, and the usual library directories. It goes one
+level deep, and a file that is not a 64-bit little-endian ELF object is not judged.
 
 To add a probe kind: add the variant to `Probe`, a function and a match arm in `check.rs`, an arm in
 `remedy` in `fix/plan.rs` (an action, or `None` when only the user can do it), tests for both outcomes, and
@@ -118,13 +126,15 @@ doctor, /proc ─┘                             │   ▲
                                       Events (JSON Lines) ──► the terminal, or the app's session page
 ```
 
-A recipe can name **modes**: `[[mode]]` entries with an `id`, a `name`, a `description` and an `env` table.
-A mode may not set variables that decide what code gets loaded (`PATH`, `LD_PRELOAD` and the like).
+A recipe can name **modes**: `[[mode]]` entries with an `id`, a `name`, a `description`, an `env` table and
+the `needs` of the mode: ids of requirements it cannot work without, even ones that are only a warning for
+the headset as a whole. A mode may not set variables that decide what code gets loaded (`PATH`, `LD_PRELOAD`
+and the like).
 
 1. **Plan.** `run::plan` picks the mode, finds the runtime's binary and its OpenXR manifest (they share an
    install prefix, in `/usr` and in a prefix Envision built) and refuses with a reason when something stands
    in the way: no headset, an unknown mode, a runtime vinux cannot start, failures in the doctor's report, a
-   runtime that is already running.
+   mode whose `needs` the doctor did not find met (with what it saw), a runtime that is already running.
 2. **Begin.** `run::begin` writes a record to `$XDG_STATE_HOME/vinux/session.json` with what
    `~/.config/openxr/1/active_runtime.json` was (absent, a link, or a file), and only then points it at the
    runtime's manifest.

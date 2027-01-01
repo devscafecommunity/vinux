@@ -97,9 +97,18 @@ env = { WMR_SLAM = "0" }             # optional; variable names in capitals
 id = "room-scale"
 name = "Room scale"
 description = "Follows you through the room."
+env = { WMR_SLAM = "1" }
+needs = ["basalt"]                   # optional; ids of `[[require]]` entries
 ```
 
-Say in the description what the user gets and what they give up. A mode may not set `PATH`, `HOME` or the
+Say in the description what the user gets and what they give up. Give every mode the variables that make it
+what it is, also when that is the runtime's default today: defaults differ between versions and patched
+builds, and a mode that relies on one silently becomes another mode.
+
+`needs` lists the requirements the mode cannot work without. A tracker can be a warning for the headset,
+which still works without it, and a need of the one mode that is about tracking: `vinux run` then refuses to
+start that mode while the requirement is unmet, and says what the doctor saw, instead of starting a session
+that is not what was asked for. A mode may not set `PATH`, `HOME` or the
 `LD_*` variables that decide what code the runtime loads. A recipe without modes gets one, *Default*, that
 starts the runtime as it comes.
 

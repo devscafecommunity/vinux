@@ -95,7 +95,8 @@ vinux live --json        # the stream itself, 30 samples a second; saved to a fi
   `vinux run` or `vinux stop`.
 
 vinux will not start a session while the doctor has failures, while another runtime is running (one that
-Envision started, say), or for a runtime other than Monado.
+Envision started, say), or for a runtime other than Monado. A mode can have needs of its own: *Room scale*
+on the HP VR1000 needs Basalt, and is refused with the reason while Basalt is missing or cannot be loaded.
 
 `vinux run` exits with 0 when the session was stopped, 1 when it could not start or ended by itself, and 3
 when no known headset is plugged in.
