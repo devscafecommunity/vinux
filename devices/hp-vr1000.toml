@@ -99,6 +99,8 @@ fix = "Install Basalt for Monado (AUR: `basalt-monado-git`) or let Envision buil
 
 # --- Ways to run it ---------------------------------------------------------
 # The first mode is the default. `WMR_SLAM` is read by Monado's WMR driver.
+# Both modes say what they want: upstream tracks position unless told not to,
+# and builds patched to start rotation-only do the opposite.
 
 [[mode]]
 id = "rotation-only"
@@ -110,6 +112,8 @@ env = { WMR_SLAM = "0" }
 id = "room-scale"
 name = "Room scale"
 description = "Follows you through the room with the headset's cameras and Basalt. The world can drift or orbit until tracking locks."
+env = { WMR_SLAM = "1" }
+needs = ["basalt"]
 
 # --- Motion controllers ----------------------------------------------------
 # They pair with the PC's own Bluetooth, not through the headset. Monado's WMR

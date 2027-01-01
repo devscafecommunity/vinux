@@ -207,7 +207,13 @@ mod tests {
     }
 
     fn mode(id: &str) -> Mode {
-        Mode { id: id.into(), name: id.to_uppercase(), description: String::new(), env: Default::default() }
+        Mode {
+            id: id.into(),
+            name: id.to_uppercase(),
+            description: String::new(),
+            env: Default::default(),
+            needs: Vec::new(),
+        }
     }
 
     const READY: Event = Event::Ready { seconds: 1.5 };

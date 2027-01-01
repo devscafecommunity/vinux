@@ -100,6 +100,10 @@ pub struct Mode {
     pub description: String,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Ids of the recipe's requirements this mode cannot work without, even
+    /// those that are only a warning for the headset as a whole.
+    #[serde(default)]
+    pub needs: Vec<String>,
 }
 
 /// One USB device the headset exposes.
@@ -275,16 +279,23 @@ fn is_variable_name(name: &str) -> bool {
 const FORBIDDEN_VARIABLES: &[&str] = &["PATH", "HOME", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT"];
 
 /// What can be wrong with one mode, each as a sentence about it.
-const MODE_RULES: &[fn(&Mode) -> Option<String>] = &[
-    |mode| (!is_valid_id(&mode.id)).then(|| "its id must be lowercase letters, digits and dashes".to_owned()),
-    |mode| {
+const MODE_RULES: &[fn(&Mode, &Recipe) -> Option<String>] = &[
+    |mode, _| {
+        (!is_valid_id(&mode.id)).then(|| "its id must be lowercase letters, digits and dashes".to_owned())
+    },
+    |mode, _| {
         let unusable =
             |name: &&String| !is_variable_name(name) || FORBIDDEN_VARIABLES.contains(&name.as_str());
         mode.env.keys().find(unusable).map(|name| format!("it may not set the variable `{name}`"))
     },
-    |mode| {
+    |mode, _| {
         let multiline = mode.env.iter().find(|(_, value)| value.contains(['\0', '\n']));
         multiline.map(|(name, _)| format!("it gives `{name}` a value that is not one line"))
+    },
+    |mode, recipe| {
+        let required = |id: &&String| recipe.requirements.iter().any(|requirement| &requirement.id == *id);
+        let unknown = mode.needs.iter().find(|id| !required(id));
+        unknown.map(|id| format!("it needs `{id}`, which is not one of this recipe's requirements"))
     },
 ];
 
@@ -296,10 +307,9 @@ fn sound_modes(file: &str, recipe: &Recipe) -> Option<RecipeError> {
     };
     let mut seen = BTreeSet::new();
     let repeated = recipe.modes.iter().find(|mode| !seen.insert(mode.id.as_str()));
-    let broken = recipe
-        .modes
-        .iter()
-        .find_map(|mode| MODE_RULES.iter().find_map(|rule| rule(mode)).map(|problem| bad(mode, problem)));
+    let broken = recipe.modes.iter().find_map(|mode| {
+        MODE_RULES.iter().find_map(|rule| rule(mode, recipe)).map(|problem| bad(mode, problem))
+    });
     broken.or_else(|| repeated.map(|mode| bad(mode, "its id is used more than once".to_owned())))
 }
 
@@ -571,6 +581,35 @@ mod tests {
         assert_eq!(modes[0].id, "rotation-only", "the mode that works comes first");
         assert_eq!(modes[0].env.get("WMR_SLAM").map(String::as_str), Some("0"));
         assert_eq!(modes[1].id, "room-scale");
+        assert_eq!(modes[1].env.get("WMR_SLAM").map(String::as_str), Some("1"));
+        assert_eq!(modes[1].needs, ["basalt"], "following the room is what Basalt is for");
+        assert!(modes[0].needs.is_empty());
+    }
+
+    const TRACKER: &str = r#"
+        [[require]]
+        id = "tracker"
+        kind = "library"
+        soname = "libtracker.so"
+        severity = "warn"
+        title = "t"
+        why = "w"
+        fix = "f"
+    "#;
+
+    #[test]
+    fn a_mode_can_name_the_requirements_it_cannot_work_without() {
+        let modes =
+            MODES.replace("through the room.\"", "through the room.\"\n        needs = [\"tracker\"]");
+
+        let recipe = Recipe::parse("test.toml", &format!("{MINIMAL}{TRACKER}{modes}")).unwrap();
+
+        assert_eq!(recipe.modes[1].needs, ["tracker"]);
+        assert!(recipe.modes[0].needs.is_empty());
+        assert_eq!(
+            error_for(&format!("{MINIMAL}{modes}")),
+            "test.toml: mode `room-scale`: it needs `tracker`, which is not one of this recipe's requirements"
+        );
     }
 
     #[test]
