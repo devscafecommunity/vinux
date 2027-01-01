@@ -85,7 +85,8 @@ vinux live --json        # the stream itself, 30 samples a second; saved to a fi
 
 - It starts the runtime in one of the headset's **modes**. A mode is a name for the environment the runtime
   needs: the VR1000 has *Rotation only* (`WMR_SLAM=0`, the default, because it is what works) and *Room
-  scale*. Modes come from the recipe.
+  scale*. Modes come from the recipe. In the app a mode can be picked at any time: while VR runs in another
+  one, **Restart VR in** the mode you picked takes it there.
 - It selects that runtime in `~/.config/openxr/1/active_runtime.json`, so OpenXR applications find it, after
   writing down what was there.
 - It says when the runtime accepts applications and passes on everything it logs. A runtime that gives up
