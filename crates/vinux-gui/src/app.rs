@@ -367,7 +367,20 @@ impl App {
             self.scan = Some(scan);
             self.copied = false;
         }
-        Task::none()
+        self.resume()
+    }
+
+    /// A restart that was asked for goes ahead once the old session is gone.
+    /// If something stands in the way by then, it is dropped: VR does not
+    /// start by itself when that clears up later.
+    fn resume(&mut self) -> Task<Message> {
+        let blocked = matches!(self.vr_status(), session::Status::Blocked(_));
+        self.session.restart &= !blocked;
+        if !self.session.restart {
+            return Task::none();
+        }
+        // Refused, and asked again at the next look, while the old session is still there.
+        self.run_session(session::Message::Start)
     }
 
     fn copy_report(&mut self) -> Task<Message> {
@@ -453,7 +466,7 @@ impl App {
         let status = self.vr_status();
         let (allowed, follow_up): (bool, fn(&mut Self) -> Task<Message>) = match &message {
             Session::Start => (status.can_start(), |app| app.go_to(Screen::Session)),
-            Session::Stop => (status.can_stop(), Self::ask_to_stop),
+            Session::Stop | Session::Restart => (status.can_stop(), Self::ask_to_stop),
             // The session is over: see what it left behind right away.
             Session::Line(crate::feed::Line::Ended) => (true, |app| scan(&app.host)),
             Session::Choose(_) | Session::Line(_) => (true, |_| Task::none()),
@@ -474,6 +487,7 @@ impl App {
 
     fn stop_asked(&mut self, asked: Result<(), String>) -> Task<Message> {
         if let Err(why) = asked {
+            self.session.restart = false;
             self.notice = Some(Notice {
                 good: false,
                 title: "The session could not be stopped.".to_owned(),
@@ -1363,7 +1377,161 @@ mod tests {
         let _ = app.update(vr(session::Message::Start));
         assert_eq!(app.session_source().map(|source| source.arguments), None, "no program in a test app");
         assert_eq!(app.session.arguments(), ["run", "--json", "--mode", "room-scale"]);
-        assert!(clicked(&app, "Rotation only").is_empty(), "the mode is fixed while a session runs");
+        let picked = clicked(&app, "Rotation only");
+        assert!(
+            matches!(picked.as_slice(), [Message::Session(session::Message::Choose(mode))] if mode == "rotation-only"),
+            "a mode can be picked while a session runs too"
+        );
+    }
+
+    /// Whatever owns a session that this window did not start. It is gone
+    /// with the test, whichever way the test ends.
+    struct Owner(std::process::Child);
+
+    impl Owner {
+        /// The signal that ended it, waiting a while for it to end.
+        fn ended_by(&mut self) -> Option<i32> {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while matches!(self.0.try_wait(), Ok(None)) && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let status = self.0.try_wait().ok().flatten()?;
+            std::os::unix::process::ExitStatusExt::signal(&status)
+        }
+    }
+
+    impl Drop for Owner {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// An app on the session page of a machine where VR runs in Rotation
+    /// only, started by something else.
+    fn watching_a_session_started_elsewhere() -> (tempfile::TempDir, Owner, App) {
+        let dir = tempfile::tempdir().unwrap();
+        let host = runnable(&Tree::new(dir.path()));
+        // Its output goes nowhere: a child holding the test's own would keep the run waiting for it.
+        let owner = std::process::Command::new("sleep")
+            .arg("600")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        run::begin(&host, &run::plan(&host, None).unwrap(), owner.id()).unwrap();
+        let mut app = App::on(host);
+        drive(&mut app, Message::Go(Page::Session));
+        drive(&mut app, Message::Rescan);
+        (dir, Owner(owner), app)
+    }
+
+    fn pick(mode: &str) -> Message {
+        vr(session::Message::Choose(mode.into()))
+    }
+
+    #[test]
+    fn a_mode_picked_while_vr_runs_in_another_offers_a_restart_into_it() {
+        let (_dir, _owner, mut app) = watching_a_session_started_elsewhere();
+        assert!(window(&app).find("Restart VR in Room scale").is_err(), "it runs in the mode that is picked");
+
+        drive(&mut app, pick("room-scale"));
+        assert!(matches!(
+            clicked(&app, "Restart VR in Room scale").as_slice(),
+            [Message::Session(session::Message::Restart)]
+        ));
+
+        drive(&mut app, pick("rotation-only"));
+        assert!(window(&app).find("Restart VR in Room scale").is_err());
+        assert!(window(&app).find("Restart VR in Rotation only").is_err(), "it runs in that one");
+    }
+
+    #[test]
+    fn no_restart_is_offered_while_vr_is_off() {
+        let app = home_after([Message::Go(Page::Session), pick("room-scale")]);
+
+        assert!(window(&app).find("Restart VR in Room scale").is_err());
+        assert!(window(&app).find("Start VR").is_ok());
+    }
+
+    #[test]
+    fn restarting_stops_vr_and_starts_it_again_in_the_mode_that_was_picked() {
+        let (_dir, mut owner, mut app) = watching_a_session_started_elsewhere();
+        drive(&mut app, pick("room-scale"));
+
+        drive(&mut app, vr(session::Message::Restart));
+
+        // Its owner was asked, and is not gone until that is known here.
+        assert_eq!((app.session.phase, app.session.restart), (Phase::Idle, true));
+        assert!(window(&app).find("Restart VR in Room scale").is_err(), "it was asked for");
+        assert_eq!(owner.ended_by(), Some(15), "the session's owner was asked to stop");
+
+        drive(&mut app, Message::Rescan);
+
+        assert_eq!((app.session.phase, app.session.restart), (Phase::Starting, false));
+        assert_eq!(app.session.arguments(), ["run", "--json", "--mode", "room-scale"]);
+        assert_eq!(app.screen, Screen::Session);
+    }
+
+    #[test]
+    fn a_session_of_this_window_is_restarted_when_its_command_has_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::on(runnable(&Tree::new(dir.path())));
+        let running = [Message::Rescan, vr(session::Message::Start), said(&Event::Ready { seconds: 0.9 })];
+        running.into_iter().chain([pick("room-scale")]).for_each(|message| drive(&mut app, message));
+
+        drive(&mut app, vr(session::Message::Restart));
+        // Looking at the machine meanwhile starts nothing: the command is still going.
+        assert_eq!((app.session.phase, app.session.restart, app.session.attempt), (Phase::Stopping, true, 1));
+
+        drive(&mut app, ENDED);
+        assert_eq!(
+            (app.session.phase, app.session.restart, app.session.attempt),
+            (Phase::Starting, false, 2)
+        );
+        assert_eq!(app.session.arguments(), ["run", "--json", "--mode", "room-scale"]);
+    }
+
+    #[test]
+    fn a_restart_is_refused_while_there_is_no_session_to_stop() {
+        let mut app = home_after([pick("room-scale")]);
+
+        drive(&mut app, vr(session::Message::Restart));
+
+        assert_eq!((app.session.phase, app.session.restart), (Phase::Idle, false));
+    }
+
+    #[test]
+    fn vr_does_not_start_by_itself_without_a_restart_asked_for() {
+        let mut app = home_after([pick("room-scale")]);
+
+        let _ = app.update(Message::Scanned(Box::new(runnable_scan())));
+
+        assert_eq!(app.session.phase, Phase::Idle);
+    }
+
+    #[test]
+    fn a_restart_is_dropped_when_something_stands_in_the_way_once_the_session_is_gone() {
+        let mut app = home_after([]);
+        app.session.restart = true;
+
+        let _ = app.update(Message::Scanned(Box::new(scan_of(fixture::hp_vr1000_fresh))));
+        assert_eq!((app.session.phase, app.session.restart), (Phase::Idle, false));
+
+        // What stood in the way is gone later: VR stays off.
+        let _ = app.update(Message::Scanned(Box::new(runnable_scan())));
+        assert_eq!(app.session.phase, Phase::Idle);
+    }
+
+    #[test]
+    fn a_restart_is_dropped_when_the_session_could_not_be_stopped() {
+        let mut app = home_after([]);
+        app.session.restart = true;
+
+        let _ = app.update(Message::StopAsked(Err("no such process".into())));
+
+        assert!(!app.session.restart);
+        assert_eq!(notice_title(&app), Some("The session could not be stopped."));
     }
 
     #[test]
@@ -2285,6 +2453,11 @@ mod tests {
             ("session-off", home_after([Message::Go(Page::Session)])),
             ("session-running", home_after(start().chain(running.clone()))),
             ("session-failed", home_after(start().chain(crashed))),
+            ("session-restart-pending", {
+                let (_dir, _owner, mut app) = watching_a_session_started_elsewhere();
+                drive(&mut app, pick("room-scale"));
+                app
+            }),
             ("session-wayvr-open", {
                 let mut app = app_after(wayvr_ready_scan(), start().chain(running.clone()));
                 let _ = app.update(wayvr(wayvr::Message::Open));

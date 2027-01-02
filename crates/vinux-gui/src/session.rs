@@ -29,7 +29,9 @@ pub enum Phase {
 #[derive(Debug, Default)]
 pub struct Session {
     pub phase: Phase,
-    /// Id of the mode the user picked. `None` is the headset's default.
+    /// Id of the mode the user picked, which the next session starts in.
+    /// `None` is the headset's default. It can be picked while a session
+    /// runs in another one: see [`Session::pending`].
     pub mode: Option<String>,
     /// What the runtime wrote, oldest first.
     pub log: VecDeque<String>,
@@ -39,6 +41,9 @@ pub struct Session {
     pub ready_after: Option<f64>,
     /// Which time this is that a session was started here.
     pub attempt: u32,
+    /// A session is to start, in the mode picked, as soon as the one that
+    /// runs is gone.
+    pub restart: bool,
 }
 
 /// What there is to say about VR on this machine right now, whoever
@@ -82,6 +87,8 @@ pub enum Message {
     Stop,
     /// Pick the mode the next session starts in.
     Choose(String),
+    /// Stop the session, whoever started it, and start one in the mode picked.
+    Restart,
     /// The next line from the session's own `vinux run`.
     Line(Line),
 }
@@ -111,6 +118,15 @@ impl Session {
         modes.iter().find(|mode| Some(&mode.id) == self.mode.as_ref()).or(modes.first())
     }
 
+    /// The mode that was picked while VR runs in another one: getting there
+    /// takes a restart. `None` once that has been asked for.
+    pub fn pending<'a>(&self, modes: &'a [Mode], running: Option<&run::State>) -> Option<&'a Mode> {
+        let chosen = self.chosen(modes)?;
+        let in_another = running.is_some_and(|state| state.mode != chosen.name);
+        let on_its_way_out = self.restart || self.phase == Phase::Stopping;
+        (in_another && !on_its_way_out).then_some(chosen)
+    }
+
     /// What `vinux` has to be run with for the session as it is set up.
     pub fn arguments(&self) -> Vec<String> {
         let mode = self.mode.iter().flat_map(|mode| ["--mode".to_owned(), mode.clone()]);
@@ -120,8 +136,15 @@ impl Session {
     pub fn update(&mut self, message: Message) {
         match message {
             Message::Start => self.start(),
-            Message::Stop => self.stop(),
-            Message::Choose(mode) => self.choose(mode),
+            Message::Stop => {
+                self.restart = false;
+                self.stop();
+            }
+            Message::Choose(mode) => self.mode = Some(mode),
+            Message::Restart => {
+                self.restart = true;
+                self.stop();
+            }
             Message::Line(Line::Text(line)) => {
                 run::decode(&line).into_iter().for_each(|event| self.hear(event))
             }
@@ -147,13 +170,6 @@ impl Session {
     fn stop(&mut self) {
         if self.is_active() {
             self.phase = Phase::Stopping;
-        }
-    }
-
-    /// The mode cannot change under a session that is running.
-    fn choose(&mut self, mode: String) {
-        if !self.is_active() {
-            self.mode = Some(mode);
         }
     }
 
@@ -329,15 +345,87 @@ mod tests {
     }
 
     #[test]
-    fn the_mode_cannot_change_under_a_running_session_and_survives_a_restart() {
+    fn a_mode_can_be_picked_at_any_time_and_is_what_the_next_session_starts_in() {
         let mut session =
             after([Message::Choose("room-scale".into()), Message::Start, Message::Choose("other".into())]);
-        assert_eq!(session.mode.as_deref(), Some("room-scale"));
+        assert_eq!(session.mode.as_deref(), Some("other"));
+        assert_eq!(session.phase, Phase::Starting, "picking leaves the session that runs alone");
 
         session.update(Message::Line(Line::Ended));
         session.update(Message::Start);
 
-        assert_eq!(session.mode.as_deref(), Some("room-scale"));
+        assert_eq!(session.mode.as_deref(), Some("other"));
+        assert_eq!(session.arguments(), ["run", "--json", "--mode", "other"]);
+    }
+
+    fn running_in(mode: &str) -> run::State {
+        run::State {
+            owner: 1,
+            headset: "HP".into(),
+            runtime: "Monado".into(),
+            mode: mode.into(),
+            selected: "/m.json".into(),
+            previous: run::Previous::Absent,
+        }
+    }
+
+    #[test]
+    fn a_mode_picked_while_vr_runs_in_another_takes_a_restart() {
+        let modes = [mode("rotation-only"), mode("room-scale")];
+        // A session's record names its mode, it does not give the id.
+        let (rotation, room) = (running_in("ROTATION-ONLY"), running_in("ROOM-SCALE"));
+        let picked = after([Message::Choose("room-scale".into())]);
+
+        assert_eq!(picked.pending(&modes, Some(&rotation)), Some(&modes[1]));
+        assert_eq!(picked.pending(&modes, Some(&room)), None, "it runs in that one");
+        assert_eq!(picked.pending(&modes, None), None, "nothing runs");
+        assert_eq!(Session::default().pending(&modes, Some(&rotation)), None);
+        assert_eq!(Session::default().pending(&modes, Some(&room)), Some(&modes[0]));
+        assert_eq!(Session::default().pending(&[], Some(&room)), None);
+    }
+
+    #[test]
+    fn a_restart_is_offered_once() {
+        let modes = [mode("rotation-only"), mode("room-scale")];
+        let rotation = running_in("ROTATION-ONLY");
+        let pick = || Message::Choose("room-scale".into());
+
+        // This window's own session is on its way out; one started elsewhere has been asked.
+        let own = after([pick(), Message::Start, event(&READY), Message::Restart]);
+        let elsewhere = after([pick(), Message::Restart]);
+        let stopping = after([Message::Start, event(&READY), pick(), Message::Stop]);
+
+        assert_eq!(own.pending(&modes, Some(&rotation)), None);
+        assert_eq!(elsewhere.pending(&modes, Some(&rotation)), None);
+        assert_eq!(stopping.pending(&modes, Some(&rotation)), None, "it is stopping, and stays stopped");
+    }
+
+    #[test]
+    fn restarting_stops_the_session_and_keeps_in_mind_to_start_again() {
+        let mut session =
+            after([Message::Start, event(&READY), Message::Choose("room-scale".into()), Message::Restart]);
+        assert_eq!((session.phase, session.restart), (Phase::Stopping, true));
+
+        session.update(Message::Line(Line::Ended));
+        assert_eq!((session.phase, session.restart, session.failure.as_deref()), (Phase::Idle, true, None));
+
+        session.update(Message::Start);
+        assert_eq!((session.phase, session.restart, session.attempt), (Phase::Starting, false, 2));
+        assert_eq!(session.arguments(), ["run", "--json", "--mode", "room-scale"]);
+    }
+
+    #[test]
+    fn a_session_started_elsewhere_can_be_restarted_too() {
+        let session = after([Message::Restart]);
+
+        assert_eq!((session.phase, session.restart), (Phase::Idle, true));
+    }
+
+    #[test]
+    fn stopping_is_not_restarting() {
+        assert!(!after([Message::Start, Message::Restart, Message::Stop]).restart);
+        assert!(!after([Message::Restart, Message::Stop]).restart);
+        assert!(!after([Message::Start, Message::Stop]).restart);
     }
 
     #[test]

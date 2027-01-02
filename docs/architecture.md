@@ -154,6 +154,11 @@ same way the live view runs `vinux live --json` (`feed.rs`). Closing the window 
 so the session ends cleanly with it. A session started in a terminal shows up in the app through the
 record, and can be stopped from there.
 
+A mode can be picked on the session page at any time; it is what the next session starts in. While a session
+runs in another mode, the page offers **Restart VR in** that mode (`Session::pending`): the session is asked
+to stop, whoever started it, and a new one is started once a look at the machine shows the old one gone. If
+something stands in the way by then, the restart is dropped instead of going off by itself later.
+
 ## Windows in VR
 
 `vinux_core::wayvr` is small next to `run`, because a VR session has already done the hard part: a runtime

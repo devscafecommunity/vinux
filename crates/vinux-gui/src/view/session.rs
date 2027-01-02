@@ -85,12 +85,8 @@ pub fn status_card<'a>(
         .into()
 }
 
-fn mode_row<'a>(mode: &'a Mode, chosen: bool, changeable: bool) -> El<'a> {
-    let mark = container(space().width(10).height(10)).style(style::swatch(if chosen {
-        style::ACCENT
-    } else {
-        style::BORDER
-    }));
+fn mode_row<'a>(mode: &'a Mode, chosen: bool) -> El<'a> {
+    let mark = container(space().width(12).height(12)).style(style::radio(chosen));
     let words = column![text(&mode.name).size(14).font(SEMIBOLD), dim(&mode.description)].spacing(4);
     let pick = Message::Session(session::Message::Choose(mode.id.clone()));
 
@@ -98,15 +94,21 @@ fn mode_row<'a>(mode: &'a Mode, chosen: bool, changeable: bool) -> El<'a> {
         .width(Fill)
         .padding([12, 14])
         .style(if chosen { style::choice_taken } else { style::choice })
-        .on_press_maybe(changeable.then_some(pick))
+        .on_press(pick)
         .into()
 }
 
+/// The modes, which can be picked at any time, and the way into the one
+/// picked while VR runs in another.
 fn modes<'a>(scan: &'a Scan, session: &Session) -> Option<El<'a>> {
     let chosen = session.chosen(&scan.modes)?;
-    let changeable = !session.is_active() && scan.session.is_none();
-    let rows = scan.modes.iter().map(|mode| mode_row(mode, mode.id == chosen.id, changeable));
-    Some(card(column![section_title("Mode")].extend(rows).spacing(10)))
+    let rows = scan.modes.iter().map(|mode| mode_row(mode, mode.id == chosen.id));
+    let restart = session.pending(&scan.modes, scan.session.as_ref()).map(|mode| {
+        let restart = Message::Session(session::Message::Restart);
+        action(format!("Restart VR in {}", mode.name), style::primary, Some(restart))
+    });
+    let title = row![section_title("Mode"), space().width(Fill)].push(restart).align_y(Alignment::Center);
+    Some(card(column![title].extend(rows).spacing(10)))
 }
 
 fn output(session: &Session) -> El<'_> {
